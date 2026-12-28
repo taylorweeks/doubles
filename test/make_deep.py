@@ -106,6 +106,14 @@ for i, (n, clean) in enumerate(pics.items()):
     a = np.asarray(o) / 255.0
     save(Image.fromarray((255 * a**0.75 * np.array([1, 0.94, 0.82])).astype(np.uint8)), "REL-filter")
     save(o.convert("L").convert("RGB"), "REL-blackwhite")
+    # what people do to a crop: blur it, enlarge it, stretch it. These still have the camera's name, the first photo doesn't
+    mine = exif(f"2023:01:{i + 1:02d} 10:00:00")
+    c = cut(o, 0.3, 0.2, 0.85, 0.75)
+    save(Image.fromarray(cv2.GaussianBlur(np.asarray(c), (0, 0), 3)), "REL-blurredcrop", 80, exif=mine)
+    save(c.resize((c.width * 2, c.height * 2), Image.Resampling.BICUBIC), "REL-enlargedcrop", 85, exif=mine)
+    quad = np.array([[0.05, 0.1], [0.72, 0.03], [0.8, 0.95], [0.02, 0.82]], np.float32) * [w, h]
+    move = cv2.getPerspectiveTransform(quad.astype(np.float32), np.array([[0, 0], [900, 0], [900, 1000], [0, 1000]], np.float32))
+    save(Image.fromarray(cv2.warpPerspective(np.asarray(o), move, (900, 1000), flags=cv2.INTER_AREA)), "REL-stretched", exif=mine)
     shot = Image.new("RGB", (750, 1600), "black")
     small = o.resize((750, round(750 * h / w)))
     shot.paste(small, (0, 420))

@@ -90,7 +90,7 @@ class App:
     def start_info(self) -> dict[str, Any]:
         saved = self.saved()
         home = Path.home()
-        usual = [("Pictures", "Pictures"), ("Movies", "Movies") if sys.platform == "darwin" else ("Videos", "Videos"), ("Downloads", "Downloads"), ("Desktop", "Desktop")]
+        usual = [("Pictures", "Pictures"), ("Videos", "Movies" if sys.platform == "darwin" else "Videos"), ("Downloads", "Downloads"), ("Desktop", "Desktop")]
         return {"platform": sys.platform, "folders": self.check_folders(saved.get("folders", [])), "mode": saved.get("mode", "similar"), "theme": saved.get("theme", ""), "view": "list" if saved.get("view") == "list" else "grid",
                 "usual": [{"label": label, "path": str(home / name)} for label, name in usual if (home / name).is_dir()]}  # fmt: skip
 

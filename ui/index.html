@@ -22,14 +22,18 @@
 <main id="start" class="screen narrow">
   <h1>Doubles</h1>
   <p class="soft">Find duplicate photos and videos.</p>
+  <h2>Where to look</h2>
   <div id="drop">
     <ul id="folders"></ul>
-    <div class="row"><button id="add" class="link">Add folder</button><span id="usual"></span></div>
+    <button id="add"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6H9l2 2.5h8.5A1.5 1.5 0 0 1 21 10v7.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/></svg><span id="add-text"></span></button>
   </div>
-  <div class="seg wide" role="group" aria-label="How to search" id="modes">
-    <button data-mode="exact">Exact</button><button data-mode="similar">Look-alikes</button><button data-mode="deep">Deep</button>
+  <p id="usual" class="soft"></p>
+  <h2>What to find</h2>
+  <div id="modes" role="group" aria-label="What to find">
+    <button data-mode="exact"><i></i><b>Exact</b><span>The same file, even if it was renamed. Fastest.</span></button>
+    <button data-mode="similar"><i></i><b>Resized</b><span>Exact, plus smaller, compressed, converted or rotated copies.</span></button>
+    <button data-mode="deep"><i></i><b>Edited</b><span>Everything, plus crops, filters, screenshots and clips from videos. Slowest.</span></button>
   </div>
-  <p id="mode-text" class="soft"></p>
   <button id="scan" class="btn main" disabled>Scan</button>
   <p id="start-note" role="status"></p>
   <button id="update" class="link" hidden></button>
@@ -64,13 +68,13 @@
   <footer id="tray" hidden><p id="tray-text" role="status"></p><button id="clear" class="link">Clear</button><button id="remove" class="btn danger"></button></footer>
 </main>
 
-<dialog id="viewer" aria-label="Compare copies">
+<dialog id="viewer" aria-label="Look closer">
   <div class="view-top"><p id="v-words" role="status"></p><button id="v-diff" class="link" aria-pressed="false">Show differences</button><button id="v-close" class="icon" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
-  <div class="view-panes">
+  <div class="view-panes" id="panes">
     <figure><div class="pic"><img id="va" alt=""></div><figcaption id="ca"></figcaption></figure>
-    <figure><div class="pic"><img id="vb" alt=""></div><figcaption id="cb"></figcaption></figure>
+    <figure id="second"><div class="pic"><img id="vb" alt=""></div><figcaption id="cb"></figcaption></figure>
   </div>
-  <div class="view-bar"><button id="v-prev" class="link">Previous</button><span id="v-pos" class="soft"></span><button id="v-next" class="link">Next</button></div>
+  <div id="v-strip" role="group" aria-label="All versions"></div>
 </dialog>
 
 <dialog id="only" class="box"><h2 id="only-title"></h2><ul id="only-list" class="lines"></ul><div class="box-row"><button id="only-ok" class="btn">Close</button></div></dialog>

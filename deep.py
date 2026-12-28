@@ -3,11 +3,14 @@ to another, with what it is in words. None of them is a plain duplicate, so none
 
 from __future__ import annotations
 
+import itertools
+import math
 import threading
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import cv2
 import numpy as np
 
 import match
@@ -18,10 +21,13 @@ import stars
 if TYPE_CHECKING:
     from scanner import Item, Scan
 
-FLAT = (0.89, 0.80)  # a photo of a photo: how alike all of it is, and the worst tenth (stars.seen_flat)
+FLAT = (0.87, 0.70)  # a photo of a photo: how alike all of it is, and the worst tenth (stars.seen_flat)
 PART, EDIT = (3.5, 9.0), (2.5, 4.5)  # (whole, worst tiles) for a part of a photo, and for all of it changed
 FRAME = (4.5, 13.0)  # a video's frames are squeezed harder
 STILL = (3.5, 9.0)
+FINER = 1.3  # how much more detail than that an original has (stars.finer)
+COLLAGE = "A screenshot or collage with this photo in it"
+FRAMED = 1.6  # past this, a picture found inside another has an edge around it (stars.framed)
 CLOSELY = 1200.0  # seconds of videos with sound that are still watched closely, when there are silent ones
 
 
@@ -94,15 +100,32 @@ class Deep:
             two = stars.partners(a.stars, b.stars)
             return "" if two is None else straight(a, b, two) or at_an_angle(a, b, two) or ""
 
+        def cut_out(a: Item, b: Item, move: Any) -> bool:
+            """b was found within a. Whether it was cut out of a, or put into it: see if a carries on past b's edges."""
+            (w, h), wide = stars.fitted(b.info), stars.fitted(a.info)[0]
+            quad = stars.corners(move, w, h)
+            if stars.framed(self.near(a), quad) >= FRAMED:
+                return False
+            if math.sqrt(cv2.contourArea(quad) / (w * h)) * (a.info["w"] / wide) / (b.info["w"] / w) >= 0.65:
+                return True
+            # b is bigger than a shows it. Either it was enlarged, or a holds a small copy whose edges can't be told
+            # (black on black, or one texture on another). An enlarged one has no more detail for its size.
+            big, small = media.read_photo(a.rep.path, 2 * stars.SIDE)[2], media.read_photo(b.rep.path, 2 * stars.SIDE)[2]
+            up = np.diag([big.shape[1] / wide, big.shape[0] / stars.fitted(a.info)[1], 1]) @ move @ np.diag([w / small.shape[1], h / small.shape[0], 1])
+            return stars.finer(big, small, up) < FINER
+
         def at_an_angle(a: Item, b: Item, two: tuple[Any, Any]) -> Any:
             """Whether one is a photo of the other: of a print, or of a screen."""
             size = stars.fitted
             for swapped in (False, True):
                 p = stars.tilted(two, size(a.info), size(b.info))
-                if p and p[2] > 0.93 and 0.1 < p[3] < 0.93 and number[id(b)] not in joined:  # (of an original, not of a crop)
+                if p and p[2] > 0.93 and 0.05 < p[3] < 0.93:
                     how = stars.seen_flat(self.near(a), self.near(b), p[0])
                     if how[0] >= FLAT[0] and how[1] >= FLAT[1]:
-                        return [swapped, "A photo of the first photo (a print or a screen)", p[1]]
+                        if cut_out(a, b, p[0]):
+                            return [not swapped, "Cropped and stretched" if stars.bent(p[0], size(b.info)) else "Cropped", p[1]]
+                        if p[3] > 0.1 and number[id(b)] not in joined:  # (of an original, not of a crop)
+                            return [swapped, "A photo of a print or a screen", p[1]]
                 a, b, two = b, a, two[::-1]
             return None
 
@@ -123,19 +146,17 @@ class Deep:
                 return [(match.rank(a.rep) < match.rank(b.rep)) != swapped, "Edited version", p.points]
             if not match.within(how_far, PART):
                 return ""
-            # Which came first? The one with more real detail where they overlap.
-            finer = p.scale * (a.info["w"] / size(a.info)[0]) / (b.info["w"] / size(b.info)[0])
-            if finer >= 0.75:
-                return [not swapped, "Cropped from the first photo" if abs(p.turn) < 1 else "Cropped and tilted", p.points]
-            return [swapped, "Contains the first photo (a screenshot or collage)", p.points]
+            if cut_out(a, b, np.vstack([p.move, [0, 0, 1]])):
+                return [not swapped, "Cropped" if abs(p.turn) < 1 else "Cropped and tilted", p.points]
+            return [swapped, COLLAGE, p.points]
 
-        def look(pair: tuple[int, int]) -> None:
+        def look(pair: tuple[int, int], always: bool = False) -> None:
             (na, a), (nb, b) = photos[pair[0]], photos[pair[1]]
-            if head(na) == head(nb):  # already known to belong together: no need to look at every two of them
+            if head(na) == head(nb) and not always:  # already known to belong together: no need to look at every two of them
                 return
             if match.other_shot(a.info, b.info) or a.info["pages"] != b.info["pages"]:
                 return
-            if said := self.scan.pair("part", a, b, lambda: compare(a, b)):
+            if said := self.scan.pair("part 2", a, b, lambda: compare(a, b)):
                 self.add(*((nb, na) if said[0] else (na, nb)), said[1], said[2])
                 with self.lock:  # (a collage of four photos doesn't make them one family: a child joins its first parent's)
                     child = nb if said[0] else na
@@ -144,6 +165,21 @@ class Deep:
                         family[max(head(na), head(nb))] = min(head(na), head(nb))
 
         self.scan.each("parts", pairs, look, max(2, self.scan.cpus))
+        # A file found to be from two others: those two should then be the same photo, unless it's a collage. Compare them
+        # as well. With two such files in common they are, even if one was changed too much to tell by itself.
+        came: dict[int, set[int]] = {}
+        for x in self.links:
+            if x.note != COLLAGE:
+                came.setdefault(x.child, set()).add(x.parent)
+        shared = Counter(frozenset(two) for of in came.values() for two in itertools.combinations(of, 2))
+        place = {n: k for k, (n, _) in enumerate(photos)}
+        for two in shared.keys() - {frozenset((x.child, x.parent)) for x in self.links}:
+            self.scan.stop()
+            first, second = sorted(place[n] for n in two)
+            before = len(self.links)
+            look((first, second), True)
+            if len(self.links) == before and shared[two] >= 2 and not match.other_shot(photos[first][1].info, photos[second][1].info):
+                self.add(photos[second][0], photos[first][0], "Edited version", 1.0)
 
     # ---- the preview hidden inside an edited photo ----
     def hidden(self, photos: list[tuple[int, Item]]) -> None:
@@ -165,7 +201,7 @@ class Deep:
                 if match.within(d, (6.0, 14.0)):
                     found.append((d[0], other[0]))
             if found:
-                self.add(n, min(found)[1], "Edited from the first photo", 50.0)
+                self.add(n, min(found)[1], "Edited version", 50.0)
 
     # ---- clips from longer videos ----
     def clips(self, videos: list[tuple[int, Item]]) -> None:

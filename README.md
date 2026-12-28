@@ -1,6 +1,6 @@
 # Doubles
 
-Finds duplicate photos and videos: exact copies, and look-alikes that were resized, compressed or saved in another format.
+Finds duplicate photos and videos: exact copies, resized or converted ones, and edited ones.
 
 | Computer | Download |
 |---|---|
@@ -16,14 +16,15 @@ Finds duplicate photos and videos: exact copies, and look-alikes that were resiz
 **It puts itself away.** The first time, Doubles moves itself where apps belong and opens from there: into Applications on a
 Mac, into your programs folder on Windows, with a Start menu and desktop shortcut.
 
-**How it works.** Choose folders and click **Find duplicates**. Exact copies come already marked; look-alikes wait for you
-to look. Nothing moves until you confirm. Files then go to the Recycle Bin or Trash, and at least one copy in every group
+**How it works.** Choose folders, pick what to find (**Exact**, **Resized** or **Edited**) and click **Scan**. You get one tile
+for each photo; click it to see its copies, click a copy to enlarge it, and a second one to compare them. Exact copies come
+already marked; the rest wait for you to look. Nothing moves until you confirm. Files then go to the Recycle Bin or Trash, and at least one copy in every group
 always stays.
 
 **What it leaves alone.** Apple Photos and other photo libraries (removing files inside one can damage it), files stored
 only in iCloud or OneDrive, and drives without a Recycle Bin. Camera RAW files are matched only when they're identical.
 
-**Deep search** also finds files that hold part of another, or a changed version of it. It says what each one is, and never
+**Edited** also finds files that hold part of another, or a changed version of it. It says what each one is, and never
 marks them by itself:
 
 - **Star maps** match a photo's most distinctive points, so crops, tilts, filters, screenshots and collages are found.

@@ -18,6 +18,7 @@ FIND = 440  # and points looked for in them at this size, which finds nearly as 
 POINTS = 240
 TABLES = 4
 PARTNERS = 15  # how many others each picture is compared with at most
+EXACT = 1.2  # how far off, in pixels, the points of a tilted copy may be. (Copies: under 1.05. Other shots: over 1.4)
 CLOSE = 30  # bits of 128 two descriptions of one point may differ in
 
 
@@ -208,6 +209,10 @@ def tilted(two: tuple[Any, Any] | None, a_size: tuple[int, int], b_size: tuple[i
     side = np.hypot(*(np.roll(quad, -1, axis=0) - quad).T)
     if min(side) < 40 or max(side[0] / side[2], side[2] / side[0], side[1] / side[3], side[3] / side[1]) > 2.2:
         return None  # (nobody holds a camera like that)
+    # In a copy every point lands within a pixel. In another shot from nearly the same spot, near things have shifted.
+    off = np.hypot(*(cv2.perspectiveTransform(pb[None].astype(np.float32), move)[0] - pa).T)
+    if np.median(off[off < 25]) > EXACT * math.sqrt(cv2.contourArea(quad) / (bw * bh)):
+        return None
     shared = cv2.intersectConvexConvex(np.array([[0, 0], [aw, 0], [aw, ah], [0, ah]], np.float32), quad)[0]
     return move, int(agree.sum()), shared / max(cv2.contourArea(quad), 1e-6), shared / (aw * ah)
 
@@ -246,3 +251,60 @@ def seen_flat(a: Any, b: Any, move: Any) -> tuple[float, float]:
         return 0.0, 0.0
     alike = np.sort(((tx * ty).mean(axis=1) / (sx * sy + 1e-3))[busy])
     return float(np.median(alike)), float(alike[len(alike) // 10])
+
+
+def corners(move: Any, w: int, h: int) -> Any:
+    """Where the corners of a picture this size go."""
+    return cv2.perspectiveTransform(np.array([[[0, 0], [w, 0], [w, h], [0, h]]], np.float32), np.asarray(move, np.float64))[0]
+
+
+def bent(move: Any, size: tuple[int, int]) -> bool:
+    """Whether a picture was stretched, not only cut and resized: its sides no longer in proportion."""
+    q = corners(move, *size)
+    top, right, bottom, left = np.hypot(*(np.roll(q, -1, axis=0) - q).T)
+    across, down = np.array([top, bottom]) / size[0], np.array([left, right]) / size[1]
+    all_four = [*across, *down]
+    return bool(max(all_four) / min(all_four) > 1.08)
+
+
+def finer(a: Any, b: Any, move: Any) -> float:
+    """How much more fine detail b has than what a shows of it. An enlarged crop has none; an original has plenty."""
+    h, w = b.shape
+    x = cv2.warpPerspective(a.astype(np.float32), move, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+
+    def fine(v: Any) -> float:
+        v = cv2.GaussianBlur(v.astype(np.float32), (0, 0), 0.7)
+        return float(np.abs(v - cv2.GaussianBlur(v, (0, 0), 1.6)).mean() / (np.abs(v - cv2.GaussianBlur(v, (0, 0), 8)).mean() + 0.5))
+
+    return fine(b) / (fine(x) + 1e-3)
+
+
+def framed(a: Any, quad: Any) -> float:
+    """Whether the picture found at this spot in a ends there: about 1 when a simply carries on past it, so it was cut
+    out of a, and much more when there's an edge all round, so it was put into a (a print, a screen, a collage). 0 if
+    there's nothing to go by."""
+    h, w = a.shape
+    a = cv2.GaussianBlur(a.astype(np.float32), (0, 0), 1.0)
+    quad = np.asarray(quad, np.float32)
+    middle, jumps = quad.mean(axis=0), []
+    for one, two in zip(quad, np.roll(quad, -1, axis=0), strict=True):
+        long = float(np.hypot(*(two - one)))
+        if long < 24:
+            continue
+        out = np.array([two[1] - one[1], one[0] - two[0]]) / long
+        out = out if (one - middle) @ out > 0 else -out
+        along = one + np.linspace(0.06, 0.94, int(long))[:, None] * (two - one)
+
+        def line(far: float, along: Any = along, out: Any = out) -> Any:
+            x, y = (along + far * out).T.astype(np.float32)
+            seen = (x >= 1) & (y >= 1) & (x <= w - 2) & (y <= h - 2)
+            return np.where(seen, cv2.remap(a, x[None], y[None], cv2.INTER_LINEAR)[0], np.nan)
+
+        lines = [line(d) for d in (-12, -8, -4, 4, 8, 12)]
+        fits = ~np.isnan(lines).any(axis=0)
+        if fits.sum() < 20:
+            continue  # (this side is a's own edge)
+        across = [float(np.abs(lines[i] - lines[j])[fits].mean()) for i, j in ((2, 3), (0, 2), (3, 5))]
+        if max(across) > 2:  # (or else it's flat there, which says nothing)
+            jumps.append((across[0] + 1) / (max(across[1:]) + 1))
+    return float(np.median(jumps)) if jumps else 0.0

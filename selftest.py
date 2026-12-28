@@ -128,7 +128,9 @@ def steps(window: Any, lib: Path, out: Path, found: dict[str, Any]) -> None:
     found["previews"], found["notes"] = seen, "; ".join(notes)
     found["marked_first"] = window.evaluate_js("document.getElementById('tray-text').textContent")
     shot("2-results")
-    window.evaluate_js("document.getElementById('mark-extras').click(); document.querySelectorAll('.cover')[0].click(); document.querySelector('.shot .acts button').click()")
+    window.evaluate_js("document.getElementById('mark-extras').click(); document.querySelectorAll('.cover')[0].click(); document.querySelector('.shot .frame').click()")
+    found["one_large"] = wait("document.getElementById('va').naturalWidth > 0 && document.getElementById('second').hidden")
+    window.evaluate_js("document.querySelectorAll('#v-strip button')[1].click()")
     wait("document.getElementById('va').naturalWidth > 0 && document.getElementById('vb').naturalWidth > 0")
     window.evaluate_js("document.getElementById('v-diff').click()")
     found["difference"] = wait("document.getElementById('v-words').textContent.endsWith('.') && document.getElementById('v-words').textContent")
@@ -166,7 +168,7 @@ def self_test(folder: Path, out: Path) -> None:
         r: dict[str, Any] = {"passed": False}
         try:
             steps(window, lib, out, r)
-            r["passed"] = r["left"] == KEPT and r["in_bin"] == 4 and len(r["groups"]) == r["cards"] == 4 and r["list"] == "list" and r["previews"] == 9 and "Cropped from the first photo" in r["notes"] and r["theme"] in ("light", "dark") and r["asks_first"]
+            r["passed"] = r["left"] == KEPT and r["in_bin"] == 4 and len(r["groups"]) == r["cards"] == 4 and r["list"] == "list" and r["previews"] == 9 and "Cropped" in r["notes"].split("; ") and r["one_large"] and r["theme"] in ("light", "dark") and r["asks_first"]
         except BaseException as exc:
             r["error"] = repr(exc)
             r["seen"] = window.evaluate_js("JSON.stringify([document.body.innerText.slice(0, 600), [...document.querySelectorAll('img')].map((i) => [i.src.split('/').slice(-2).join('/'), i.complete, i.naturalWidth])])")

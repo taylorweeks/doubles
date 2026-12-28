@@ -44,7 +44,7 @@ def show(a: dict[str, Any], b: dict[str, Any]) -> tuple[bytes, str]:
     pa, pb = _picture(a, t), _picture(b, t)
     if b["way"] != a["way"]:
         pa = np.ascontiguousarray(match.turned(pa, b["way"]))
-    if b["note"].startswith(("Cropped", "Contains", "A photo of", "The same video, cropped")):
+    if b["note"].startswith(("Cropped", "A screenshot", "A photo of", "The same video, cropped")):
         return _where(pa, pb)
     h, w = min(pa.shape[0], pb.shape[0]), min(pa.shape[1], pb.shape[1])
     x, y = (cv2.resize(p, (w, h), interpolation=cv2.INTER_AREA) for p in (pa, pb))
