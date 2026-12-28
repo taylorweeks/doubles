@@ -18,9 +18,11 @@ import numpy as np
 
 import deep
 import files as disk
+import folders
 import grain
 import match
 import media
+import origin
 import stars
 from files import Cancelled, File
 
@@ -45,16 +47,16 @@ class Memory:
 
     def _open(self, path: Path | None) -> None:
         self.db = sqlite3.connect(str(path) if path else ":memory:", check_same_thread=False)
-        self.db.execute("CREATE TABLE IF NOT EXISTS known1 (path TEXT, what TEXT, size INT, mtime INT, info TEXT, data BLOB, PRIMARY KEY (path, what))")
+        self.db.execute("CREATE TABLE IF NOT EXISTS known2 (path TEXT, what TEXT, size INT, mtime INT, info TEXT, data BLOB, PRIMARY KEY (path, what))")
 
     def get(self, f: File, what: str) -> tuple[Any, bytes] | None:
         with self.lock:
-            row = self.db.execute("SELECT info, data FROM known1 WHERE path=? AND what=? AND size=? AND mtime=?", (f.path, what, f.size, f.mtime)).fetchone()
+            row = self.db.execute("SELECT info, data FROM known2 WHERE path=? AND what=? AND size=? AND mtime=?", (f.path, what, f.size, f.mtime)).fetchone()
         return (json.loads(row[0]), row[1]) if row else None
 
     def put(self, f: File, what: str, info: Any, data: bytes = b"") -> None:
         with self.lock:
-            self.db.execute("REPLACE INTO known1 VALUES (?,?,?,?,?,?)", (f.path, what, f.size, f.mtime, json.dumps(info), data))
+            self.db.execute("REPLACE INTO known2 VALUES (?,?,?,?,?,?)", (f.path, what, f.size, f.mtime, json.dumps(info), data))
 
     def save(self) -> None:
         with self.lock:
@@ -72,10 +74,12 @@ class Item:
         self.sig: dict[str, Any] = {}
         self.gray: Any = None
         self.frames: Any = None
+        self.peek: Any = None
         self.stars: Any = None  # a deep search's
         self.hidden = b""
         self.way = 0  # how it's turned beside the best copy (match.TURNS)
         self.note = ""  # how it's more, or less, than a plain copy
+        self.say = ""  # something about its whole group
 
 
 class Scan:
@@ -157,7 +161,7 @@ class Scan:
                 if self.deep:
                     groups = self.join(groups, deep.Deep(self, groups).run())
             made = self.finish([g for g in groups if len(g) > 1 or len(g[0].files) > 1])
-            return {"groups": made, "totals": {"photos": photos, "videos": len(found) - photos}, "skipped": skipped | {"unreadable": self.unreadable}}
+            return {"groups": made, "folders": folders.find(made, [(f.path, f.dir) for f in found if not f.bad], set(disk.separate(roots))), "totals": {"photos": photos, "videos": len(found) - photos}, "skipped": skipped | {"unreadable": self.unreadable}}
         finally:
             self.memory.save()
 
@@ -225,11 +229,18 @@ class Scan:
         if not known:
             self.memory.put(it.rep, "video", it.info)
 
+    def peek(self, it: Item) -> None:
+        if known := self.memory.get(it.rep, "peek"):
+            it.peek = np.frombuffer(known[1], np.uint8).reshape(-1, 64, 64, 3)
+        else:
+            it.peek = media.video_frames(it.rep.path, media.peek_times(it.info["dur"]), self.stop)
+            self.memory.put(it.rep, "peek", None, it.peek.tobytes())
+
     def frames(self, it: Item) -> None:
         if known := self.memory.get(it.rep, "frames"):
             it.frames = np.frombuffer(known[1], np.uint8).reshape(-1, 64, 64, 3)
         else:
-            it.frames = media.video_frames(it.rep.path, it.info["dur"], self.stop)
+            it.frames = media.video_frames(it.rep.path, media.frame_times(it.info["dur"]), self.stop)
             self.memory.put(it.rep, "frames", None, it.frames.tobytes())
 
     def look(self, items: list[Item]) -> None:
@@ -238,9 +249,30 @@ class Scan:
         self.each("videos", videos, self.video, max(2, self.cpus), hide=False)
         # only videos with a possible partner of the same length need their frames read
         by_length = sorted((v for v in videos if v.info), key=lambda v: v.info["dur"])
-        near = [match.same_length(a.info["dur"], b.info["dur"]) for a, b in zip(by_length, by_length[1:], strict=False)]
-        want = [v for i, v in enumerate(by_length) if (i and near[i - 1]) or (i < len(near) and near[i])]
-        self.each("frames", want, self.frames, max(1, self.cpus // 2), hide=False)
+
+        def partners(may: Callable[[Item, Item], bool]) -> list[Item]:
+            want: dict[int, Item] = {}
+            for i, a in enumerate(by_length):
+                for b in by_length[i + 1 :]:
+                    if not match.same_length(a.info["dur"], b.info["dur"]):
+                        break
+                    if (id(a) not in want or id(b) not in want) and may(a, b):
+                        want |= {id(a): a, id(b): b}
+            return list(want.values())
+
+        def same_shape(a: Item, b: Item) -> bool:
+            return abs(math.log(a.info["w"] / a.info["h"] * b.info["h"] / b.info["w"])) <= match.V_SHAPE
+
+        def might(a: Item, b: Item) -> bool:
+            ta, tb = media.peek_times(a.info["dur"]), media.peek_times(b.info["dur"])
+            if not same_shape(a, b) or a.peek is None or b.peek is None:
+                return False
+            both = [t for t in ta if t in tb]
+            return not both or any(match.alike_scene(a.peek[ta.index(t)], b.peek[tb.index(t)]) for t in both)
+
+        # a look at one moment first, then at all of them only for videos that might be the same
+        self.each("frames", partners(same_shape), self.peek, max(1, self.cpus // 2 + 1), hide=False)
+        self.each("frames", partners(might), self.frames, max(1, self.cpus // 2 + 1), hide=False)
 
     def detail(self, it: Item) -> Any:
         """A photo's grey 128x128 pixels, kept between scans for the few that look like another."""
@@ -374,6 +406,9 @@ class Scan:
     def join(self, groups: list[list[Item]], links: list[deep.Link]) -> list[list[Item]]:
         """Groups that hold a part or a changed version of another go in with it."""
         belongs = deep.settle(links)
+        for n in {x.parent for x in links if x.span}:
+            if deep.whole_of(links, groups[n][0].info["dur"], n):
+                groups[n][0].say = "The clips together make up the whole longer video"
         for child, (_, note) in belongs.items():
             for it in groups[child]:
                 it.note = note
@@ -417,12 +452,13 @@ class Scan:
             for variant, it in enumerate(c):
                 for f in it.files:
                     f.info = it.info
-                    listed.append(((bool(it.note), *match.rank(f)), variant, f, it.note))
+                    listed.append(((bool(it.note), *match.rank(f)), variant, f, it.note, it.way))
             listed.sort(key=lambda x: x[0])
             fs = [{"path": f.path, "name": f.name, "dir": f.dir, "ext": f.ext, "kind": f.kind, "size": f.size, "mtime": f.mtime, "date": f.date * 1000,
-                   "w": f.info.get("w", 0), "h": f.info.get("h", 0), "dur": f.info.get("dur", 0), "taken": f.info.get("taken", 0) * 1000, "variant": v, "note": note}
-                  for _, v, f, note in listed]  # fmt: skip
-            groups.append({"kind": fs[0]["kind"], "match": "related" if any(f["note"] for f in fs) else "exact" if len(c) == 1 else "similar", "files": fs})
+                   "w": f.info.get("w", 0), "h": f.info.get("h", 0), "dur": f.info.get("dur", 0), "taken": f.info.get("taken", 0) * 1000, "variant": v, "note": note, "way": way,
+                   "from": origin.of(f.name, f.info), **{k: f.info.get(k, False) for k in ("dated", "placed", "plain_jpeg")}}
+                  for _, v, f, note, way in listed]  # fmt: skip
+            groups.append({"kind": fs[0]["kind"], "match": "related" if any(f["note"] for f in fs) else "exact" if len(c) == 1 else "similar", "files": fs, "say": next((it.say for it in c if it.say), "")})
         groups.sort(key=lambda g: (-sum(f["size"] for f in g["files"][1:]), g["files"][0]["path"]))
         for n, g in enumerate(groups, 1):
             g["id"] = f"g{n}"

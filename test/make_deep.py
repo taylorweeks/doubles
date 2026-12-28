@@ -67,6 +67,26 @@ def exif(when: str, sub: str = "", thumb: bytes | None = None) -> bytes:
     return piexif.dump(d)
 
 
+def photographed(im: Image.Image, hard: float) -> Image.Image:
+    """Someone takes a photo of a print on a table: at an angle, under a lamp."""
+    wide, high = 1600, 1200
+    table = np.asarray(scene(int(rng.integers(1_000_000)), wide, high)).astype(np.float32) * 0.5 + 60
+    a = np.asarray(im)
+    h, w = a.shape[:2]
+    f = min(wide * 0.75 / w, high * 0.75 / h)
+    q = np.array([[-w, -h], [w, -h], [w, h], [-w, h]]) * f / 2
+    t = rng.normal(0, 0.12 * hard)
+    q = q @ np.array([[np.cos(t), np.sin(t)], [-np.sin(t), np.cos(t)]]) * (1 + rng.uniform(-0.1, 0.1, (4, 1)) * hard) + [wide / 2, high / 2]
+    m = cv2.getPerspectiveTransform(np.array([[0, 0], [w, 0], [w, h], [0, h]], np.float32), q.astype(np.float32))
+    p = cv2.warpPerspective(cv2.GaussianBlur(a, (0, 0), 0.7), m, (wide, high)).astype(np.float32)
+    on = cv2.warpPerspective(np.ones((h, w), np.float32), m, (wide, high))[..., None]
+    y, x = np.mgrid[0:high, 0:wide] / np.array([[[high]], [[wide]]])
+    lamp = np.exp(-(((x - 0.6) / 0.08) ** 2 + ((y - 0.4) / 0.1) ** 2))[..., None] * 80 * hard
+    light = (0.95 + 0.5 * hard * ((x - 0.5) * rng.uniform(-0.6, 0.6) + (y - 0.5) * rng.uniform(-0.5, 0.5)))[..., None]
+    o = (table * (1 - on) + (p * 0.8 + 25) * on) * light * [1.05, 0.98, 0.85] + lamp
+    return expose(Image.fromarray(cv2.GaussianBlur(o.clip(0, 255).astype(np.uint8), (0, 0), 1.2)), 2)
+
+
 pics = {n.split(".")[0]: open_(n) for n in NAMES}
 keys = list(pics)
 for i, (n, clean) in enumerate(pics.items()):
@@ -96,6 +116,7 @@ for i, (n, clean) in enumerate(pics.items()):
     t.thumbnail((160, 160))
     painted = Image.fromarray((255 * (np.asarray(cut(o, 0.55, 0.55, 0.75, 0.75).resize((900, 700))) / 255.0) ** 2).astype(np.uint8))
     save(painted, "REL-hiddenpreview", 80, exif=exif("2024:05:06 07:08:09", thumb=jpeg(t, 80)))
+    save(photographed(o, 1.0 if i % 2 else 1.6), "REL-print", 85)
     save(hand(clean, 0.012, 0.006), "NEGnextshot", 92)
     save(cut(hand(clean, 0.01, 0.008), 0.08, 0.08, 0.9, 0.9), "NEGnextshotcloser", 92)
     if i < 6:  # a tripod: two shots that differ in nothing but grain, or in what the camera wrote down
@@ -180,6 +201,11 @@ film("filmB__orig.mp4", range(200, 206), 2)
 film("filmC__orig.mp4", range(300, 306), 9)  # the same song under two different films
 film("filmD__orig.mp4", range(400, 406), 9)
 film("filmB__REL-cropped.mp4", range(200, 206), 2, size=(640, 480), view=(0.125, 0, 0.8, 0.9), bits=2_000_000)
+film("filmE__orig.mp4", range(500, 505), 12)
+film("filmE__REL-piece1.mp4", range(500, 505), 12, 0, 16, (640, 360), bits=1_500_000)
+film("filmE__REL-piece2.mp4", range(500, 505), 12, 14, 99, (640, 360), bits=1_500_000)
+film("filmF__orig.mp4", range(600, 606), 13, 0, 22)
+film("filmF__REL-overlap.mp4", range(600, 606), 13, 12, 18, (640, 360), bits=1_500_000)
 with av.open(str(out / "filmB__orig.mp4")) as box:
     for f in box.decode(video=0):
         if f.time and f.time >= 9.4:

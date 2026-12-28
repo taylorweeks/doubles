@@ -3,6 +3,7 @@ that's new each start, so no other page or program can use it. Doubles itself ne
 
 from __future__ import annotations
 
+import base64
 import json
 import mimetypes
 import os
@@ -16,6 +17,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import details
+import differ
 import files
 import media
 import trash
@@ -53,14 +56,23 @@ class App:
         self.drawing = threading.Semaphore(max(2, min(6, os.cpu_count() or 4)))
 
     # ---- choosing ----
-    def start_info(self) -> dict[str, Any]:
+    def saved(self) -> dict[str, Any]:
         try:
-            saved = json.loads(self.settings.read_text("utf-8"))
-        except (OSError, ValueError):
-            saved = {}
+            return dict(json.loads(self.settings.read_text("utf-8")))
+        except (OSError, ValueError, TypeError):
+            return {}
+
+    def save(self, **new: Any) -> None:
+        self.settings.write_text(json.dumps(self.saved() | new), "utf-8")
+
+    def set_theme(self, theme: str) -> None:
+        self.save(theme=theme if theme in ("light", "dark") else "")
+
+    def start_info(self) -> dict[str, Any]:
+        saved = self.saved()
         home = Path.home()
         usual = [("Pictures", "Pictures"), ("Movies", "Movies") if sys.platform == "darwin" else ("Videos", "Videos"), ("Downloads", "Downloads"), ("Desktop", "Desktop")]
-        return {"platform": sys.platform, "folders": self.check_folders(saved.get("folders", [])), "mode": saved.get("mode", "similar"),
+        return {"platform": sys.platform, "folders": self.check_folders(saved.get("folders", [])), "mode": saved.get("mode", "similar"), "theme": saved.get("theme", ""),
                 "usual": [{"label": label, "path": str(home / name)} for label, name in usual if (home / name).is_dir()]}  # fmt: skip
 
     def check_folders(self, names: list[str]) -> list[str]:
@@ -105,7 +117,7 @@ class App:
             raise ValueError("Those folders can’t be found any more.")
         if mode not in ("exact", "similar", "deep"):
             raise ValueError("Unknown kind of scan")
-        self.settings.write_text(json.dumps({"folders": roots, "mode": mode}), "utf-8")
+        self.save(folders=roots, mode=mode)
         self.cancelled = cancelled = threading.Event()
 
         def work() -> dict[str, Any]:
@@ -121,12 +133,42 @@ class App:
     def cancel(self) -> None:
         self.cancelled.set()
 
-    def remove(self, ids: list[str]) -> int:
-        chosen = {i for i in ids if i in self.files}
-        return self._begin(lambda: self._remove(chosen))
+    def _rescues(self, ids: list[str]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        """(kept, going) pairs: photos being kept without the date or place that a plain copy going has."""
+        chosen, out = set(ids), []
+        for gid in dict.fromkeys(self.files[i]["group"] for i in ids if i in self.files):
+            plain = [f for f in self.groups[gid]["files"] if not f["note"] and f["kind"] == "photo"]
+            going, kept = [f for f in plain if f["id"] in chosen], [f for f in plain if f["id"] not in chosen]
+            if not kept or not going or not details.can(kept[0]):
+                continue
+            lacks = [(len(details.missing(kept[0], g)), g) for g in going]
+            # (only when no copy that's staying knows it either)
+            lacks = [(n, g) for n, g in lacks if any(not any(k.get(key) for k in kept) and g.get(key) for key in ("dated", "placed"))]
+            if lacks:
+                out.append((kept[0], max(lacks, key=lambda x: x[0])[1]))
+        return out
 
-    def _remove(self, chosen: set[str]) -> dict[str, Any]:
-        moved, failed, freed, done = [], [], 0, 0
+    def rescuable(self, ids: list[str]) -> int:
+        return len(self._rescues(ids))
+
+    def remove(self, ids: list[str], rescue: bool = False) -> int:
+        chosen = {i for i in ids if i in self.files}
+        return self._begin(lambda: self._remove(chosen, rescue))
+
+    def _remove(self, chosen: set[str], rescue: bool) -> dict[str, Any]:
+        moved, failed, freed, done, rescued = [], [], 0, 0, 0
+        for kept, going in self._rescues(sorted(chosen)) if rescue else []:
+            try:
+                if not (files.unchanged(kept["path"], kept["size"], kept["mtime"]) and files.unchanged(going["path"], going["size"], going["mtime"])):
+                    raise ValueError("It changed since the scan")
+                details.rescue(kept["path"], going["path"])
+                st = os.stat(kept["path"])
+                kept |= {"size": st.st_size, "mtime": st.st_mtime_ns, "dated": True, "placed": kept["placed"] or going["placed"]}
+                rescued += 1
+            except Exception:
+                # what only it knows would be lost, so it stays
+                failed.append({"id": going["id"], "name": going["name"], "why": "Its date or place couldn’t be copied over, so it was left alone."})
+                chosen = chosen - {going["id"]}
         for gid in dict.fromkeys(self.files[i]["group"] for i in sorted(chosen)):
             g = self.groups[gid]
             # Look at the disk again right before removing: at least one copy must still be there, untouched.
@@ -153,7 +195,7 @@ class App:
                 done += 1
                 self.job["progress"] = {"done": done, "total": len(chosen)}
             g["files"] = [f for f in g["files"] if f["id"] in self.files]
-        return {"moved": moved, "failed": failed, "freed": freed}
+        return {"moved": moved, "failed": failed, "freed": freed, "rescued": rescued}
 
     # ---- one file ----
     def reveal(self, file: str) -> None:
@@ -186,6 +228,12 @@ class App:
         return made
 
 
+    def differ(self, a: str, b: str) -> dict[str, str]:
+        with self.drawing:
+            picture, words = differ.show(self.files[a], self.files[b])
+        return {"picture": "data:image/jpeg;base64," + base64.b64encode(picture).decode(), "words": words}
+
+
 class awake:  # noqa: N801
     """The computer doesn't go to sleep in the middle of a scan."""
 
@@ -207,7 +255,7 @@ class awake:  # noqa: N801
             self.keeper.terminate()
 
 
-ASKED = {"start_info", "check_folders", "pick_folders", "take_dropped", "look_in", "scan", "cancel", "remove", "reveal", "open"}
+ASKED = {"start_info", "check_folders", "pick_folders", "take_dropped", "look_in", "scan", "cancel", "remove", "reveal", "open", "differ", "rescuable", "set_theme"}
 # ('unsafe-eval' is how pywebview talks to the page; only the app's own scripts ever load)
 POLICY = "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"
 
@@ -244,7 +292,10 @@ def serve(app: App) -> tuple[ThreadingHTTPServer, str]:
                 if len(p) == 1 and p[0] in SCREENS:
                     kind = "font/woff2" if p[0].endswith("woff2") else mimetypes.guess_type(p[0])[0] or ""
                     kind = "text/javascript" if p[0].endswith(".js") else kind  # (some PCs' settings get this one wrong)
-                    return self.answer(200, (bundled("ui") / p[0]).read_bytes(), kind)
+                    body = (bundled("ui") / p[0]).read_bytes()
+                    if p[0] == "index.html" and (theme := app.saved().get("theme")) in ("light", "dark"):
+                        body = body.replace(b"<html ", f'<html data-theme="{theme}" '.encode(), 1)  # (so it never flashes the other)
+                    return self.answer(200, body, kind)
             except ConnectionError:
                 raise
             except Exception:

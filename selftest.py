@@ -105,13 +105,17 @@ def steps(window: Any, lib: Path, out: Path) -> dict[str, Any]:
     wait("document.querySelectorAll('.group').length > 0", 120)
     wait("[...document.querySelectorAll('.frame img')].every((i) => i.complete && i.naturalWidth > 0)")
     found["previews"] = window.evaluate_js("document.querySelectorAll('.frame img').length")
-    found["groups"] = json.loads(window.evaluate_js("JSON.stringify([...document.querySelectorAll('.group')].map((g) => [g.querySelector('h2').textContent, ...[...g.querySelectorAll('.name')].map((n) => n.title)]))"))
+    found["groups"] = json.loads(window.evaluate_js("JSON.stringify([...document.querySelectorAll('.group')].map((g) => [g.querySelector('.free').textContent, ...[...g.querySelectorAll('.name')].map((n) => n.title)]))"))
     found["marked_first"] = window.evaluate_js("document.getElementById('tray-text').textContent")
-    found["notes"] = window.evaluate_js("[...document.querySelectorAll('.shot .note')].map((n) => n.textContent).join('; ')")
+    found["notes"] = window.evaluate_js("[...document.querySelectorAll('.shot .what')].map((n) => n.textContent).join('; ')")
     shot("2-results")
-    window.evaluate_js("document.getElementById('mark-extras').click(); document.querySelector('.acts button:nth-child(2)').click()")
+    window.evaluate_js("document.getElementById('mark-extras').click(); document.querySelector('.shot .acts button').click()")
     wait("document.getElementById('va').naturalWidth > 0 && document.getElementById('vb').naturalWidth > 0")
+    window.evaluate_js("document.getElementById('v-diff').click()")
+    found["difference"] = wait("document.getElementById('v-words').textContent.endsWith('.') && document.getElementById('v-words').textContent")
     shot("3-compare")
+    window.evaluate_js("document.getElementById('theme').click()")
+    found["theme"] = wait("document.documentElement.dataset.theme")
     before = sorted(p.name for p in lib.rglob("*.*"))
     window.evaluate_js("document.getElementById('v-close').click(); document.getElementById('remove').click()")
     time.sleep(1)
@@ -144,7 +148,7 @@ def self_test(folder: Path, out: Path) -> None:
         r: dict[str, Any] = {"passed": False}
         try:
             r |= steps(window, lib, out)
-            r["passed"] = r["left"] == KEPT and r["in_bin"] == 4 and len(r["groups"]) == 4 and r["previews"] == 9 and "Cropped from the first photo" in r["notes"] and r["asks_first"]
+            r["passed"] = r["left"] == KEPT and r["in_bin"] == 4 and len(r["groups"]) == 4 and r["previews"] == 9 and "Cropped from the first photo" in r["notes"] and r["theme"] in ("light", "dark") and r["asks_first"]
         except BaseException as exc:
             r["error"] = repr(exc)
         out.write_text(json.dumps(r, indent=1, ensure_ascii=False), "utf-8")

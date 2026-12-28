@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
 
 import app as doubles  # noqa: E402
 import files  # noqa: E402
@@ -82,6 +83,36 @@ assert said["moved"] == [other["id"]] and gone == [other["path"]] and said["fail
 Path(keep["path"]).unlink()
 assert not finish(a.remove([found[3]["id"]]))["moved"] and Path(found[3]["path"]).exists(), "removed the last good copy"
 print("the last copy and changed files are safe: ok")
+
+# a whole folder that's elsewhere too, and the details only a removed copy knows
+trash.move = lambda path: os.rename(path, path + ".trashed")  # type: ignore[assignment]
+nest = top / "nest"
+exif = Image.Exif()
+exif._ifds[34665] = {36867: "2021:02:03 04:05:06"}
+exif[34665] = {36867: "2021:02:03 04:05:06"}
+for i in range(8):
+    p = nest / "Pictures" / "Trip" / f"{i}.jpg"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    selftest.scene(100 + i).save(p, quality=92)
+    q = nest / "Old backup" / "x" / f"{i}.jpg"
+    q.parent.mkdir(parents=True, exist_ok=True)
+    if i < 7:
+        shutil.copyfile(p, q)
+    else:
+        selftest.scene(300).save(q)
+selftest.scene(100).resize((800, 600)).save(nest / "dated.jpg", quality=80, exif=exif)
+got = finish(a.scan([str(nest)], "similar"))
+assert [(os.path.basename(f["dir"]), f["total"], len(f["ids"]), len(f["only"])) for f in got["folders"]] == [("Old backup", 8, 7, 1)], got["folders"]
+g = next(g for g in got["groups"] if any(f["name"] == "dated.jpg" for f in g["files"]))
+gone_ids = [f["id"] for f in g["files"][1:]]
+kept = Path(g["files"][0]["path"])
+assert a.rescuable(gone_ids) == 1 and not g["files"][0]["dated"]
+before = Image.open(kept).tobytes()
+said = finish(a.remove(gone_ids, True))
+assert said["rescued"] == 1 and len(said["moved"]) == 2 and not said["failed"], said
+assert Image.open(kept).getexif().get_ifd(34665)[36867] == "2021:02:03 04:05:06" and Image.open(kept).tobytes() == before
+assert Path(str(kept) + ".trashed").exists()
+print("whole folders and rescued dates: ok")
 
 # cancelling
 many = top / "many"

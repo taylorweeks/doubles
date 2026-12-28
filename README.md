@@ -27,7 +27,13 @@ marks them by itself:
 - **Hidden previews** left inside edited photos lead back to the original.
 - **Sound**, matched as Shazam does, finds a clip in a longer video and says where. The picture has to agree.
 - **Rhythm** (how the picture brightens, darkens and cuts) does the same for silent videos.
+- **Photos of prints and screens** are matched to the original, seen at an angle and under any light.
+- **Clips** that only overlap, or that together make up a whole longer video, are pointed out.
 - **Stills** saved from a video are matched to their moment in it.
+
+**Before you remove anything**, Doubles points out whole folders that are somewhere else too, shows what differs between two
+copies, says which app a copy came from when the file says so, and offers to save a date or place that only the copy you're
+removing has. That last one adds it to the photo you keep, whose unchanged file goes to the Recycle Bin.
 
 Every scan also tries each photo turned and mirrored, tells a copy from a second shot of the same scene by its **grain**, and
 notices when a "bigger" copy was only **enlarged** from a small one.
@@ -38,7 +44,8 @@ the web view your computer already has: Edge's on Windows, Safari's on a Mac.
 ## The code
 
 `window.py` is the window, `app.py` what the app does, `scanner.py` a scan (`files.py` lists and hashes, `media.py` reads
-photos and videos, `match.py` compares them, `deep.py`, `stars.py`, `grain.py` and `sound.py` do the deep search), `trash.py` the Recycle Bin, and `ui/` the screens. To run it:
+photos and videos, `match.py` compares them, `deep.py`, `stars.py`, `grain.py` and `sound.py` do the deep search), `folders.py`,
+`differ.py`, `details.py` and `origin.py` help you decide, `trash.py` the Recycle Bin, and `ui/` the screens. To run it:
 `pip install -r requirements.txt`, then `python window.py`.
 
 Each push to `main` builds both apps on real Windows and Mac machines, checks the matching, opens the built app, clicks

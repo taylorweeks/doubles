@@ -14,8 +14,10 @@ from match import difference
 
 cv2.setNumThreads(1)  # (many photos at once instead)
 SIDE = 512  # photos are looked at with their longer side at most this
+FIND = 440  # and points looked for in them at this size, which finds nearly as many in much less time
 POINTS = 240
 TABLES = 4
+PARTNERS = 15  # how many others each picture is compared with at most
 CLOSE = 30  # bits of 128 two descriptions of one point may differ in
 
 
@@ -39,8 +41,11 @@ def fit(gray: Any) -> Any:
     return gray if f >= 1 else cv2.resize(gray, (max(1, round(w * f)), max(1, round(h * f))), interpolation=cv2.INTER_AREA)
 
 
-def find(gray: Any) -> Stars:
+def find(gray: Any, side: int = FIND) -> Stars:
     """The strongest points, spread over the whole picture (a crop keeps only some of it)."""
+    f = max(1.0, max(gray.shape) / side)
+    if f > 1:
+        gray = cv2.resize(gray, (max(1, round(gray.shape[1] / f)), max(1, round(gray.shape[0] / f))), interpolation=cv2.INTER_AREA)
     sift = cv2.SIFT_create(contrastThreshold=0.02, edgeThreshold=12)
     pts = sorted(sift.detect(gray, None), key=lambda p: -p.response)
     h, w = gray.shape
@@ -55,7 +60,7 @@ def find(gray: Any) -> Stars:
         return Stars(np.zeros((0, 2), np.float32), np.zeros((0, 2), np.uint64))
     keep, d = sift.compute(gray, keep)
     bits = d > np.median(d, axis=1, keepdims=True)
-    return Stars(np.array([p.pt for p in keep], np.float32), np.packbits(bits, axis=1).view(np.uint64))
+    return Stars((np.array([p.pt for p in keep], np.float32) + 0.5) * np.float32(f) - np.float32(0.5), np.packbits(bits, axis=1).view(np.uint64))
 
 
 def candidates(maps: list[Stars]) -> list[tuple[int, int]]:
@@ -65,12 +70,14 @@ def candidates(maps: list[Stars]) -> list[tuple[int, int]]:
     if not total or len(maps) < 2:
         return []
     owner = np.repeat(np.arange(len(maps), dtype=np.int64), [len(m.look) for m in maps])
-    bits = np.unpackbits(np.concatenate([m.look for m in maps]).view(np.uint8).reshape(total, 16), axis=1)
-    n_bits = int(min(24, max(14, math.ceil(math.log2(total)) + 1)))
+    look = np.concatenate([m.look for m in maps])
+    n_bits = int(min(24, max(16, math.ceil(math.log2(total)) + 1)))
     rng, pairs = np.random.default_rng(7), []
     for _ in range(TABLES * 2 if total < 2_000_000 else TABLES):
         pick = rng.choice(128, n_bits, replace=False)
-        key = (bits[:, pick].astype(np.uint32) << np.arange(n_bits, dtype=np.uint32)).sum(axis=1, dtype=np.uint32)
+        key = np.zeros(total, np.uint32)
+        for to, bit in enumerate(pick.tolist()):
+            key |= ((look[:, bit // 64] >> np.uint64(bit % 64)) & np.uint64(1)).astype(np.uint32) << np.uint32(to)
         order = np.argsort(key, kind="stable")
         k, o = key[order], owner[order]
         for step in range(1, 13):
@@ -84,8 +91,15 @@ def candidates(maps: list[Stars]) -> list[tuple[int, int]]:
     if not pairs:
         return []
     code, seen = np.unique(np.concatenate(pairs), return_counts=True)
-    code = code[seen >= 3]
-    return [(int(c // len(maps)), int(c % len(maps))) for c in code]
+    code, seen = code[seen >= 3], seen[seen >= 3]
+    a, b = code // len(maps), code % len(maps)
+    # Only each picture's most promising partners, so ten times the photos is ten times the work, not a hundred.
+    keep = np.zeros(len(code), bool)
+    for one in (a, b):
+        order = np.lexsort((-seen, one))
+        start = np.searchsorted(one[order], one[order])  # where each picture's own run begins
+        keep[order[np.arange(len(order)) - start < PARTNERS]] = True
+    return list(zip(a[keep].tolist(), b[keep].tolist(), strict=True))
 
 
 @dataclass
@@ -100,18 +114,26 @@ class Placed:
     turn: float  # degrees
 
 
-def place(a: Stars, b: Stars, a_size: tuple[int, int], b_size: tuple[int, int]) -> Placed | None:
-    """Where b's constellation is in a. Sizes are (width, height)."""
+def partners(a: Stars, b: Stars) -> tuple[Any, Any] | None:
+    """The points of a and of b that look like each other more than like any other: (positions in a, positions in b)."""
     if len(a.look) < 8 or len(b.look) < 8:
         return None
-    d = np.bitwise_count(a.look[:, None, :] ^ b.look[None, :, :]).sum(axis=2)
-    best_b, best_a = d.argmin(axis=1), d.argmin(axis=0)
-    i = np.arange(len(d))
-    ok = (best_a[best_b] == i) & (d[i, best_b] <= CLOSE)
-    if ok.sum() < 8:
+    d = np.bitwise_count(a.look[:, 0, None] ^ b.look[None, :, 0])
+    d += np.bitwise_count(a.look[:, 1, None] ^ b.look[None, :, 1])
+    best_b, i = d.argmin(axis=1), np.arange(len(d))
+    near = d[i, best_b]
+    if (near <= CLOSE).sum() < 8:
         return None
-    pa, pb = a.at[ok], b.at[best_b[ok]]
-    move, agree = cv2.estimateAffinePartial2D(pb, pa, method=cv2.RANSAC, ransacReprojThreshold=2.5, maxIters=4000, confidence=0.999)
+    ok = (near <= CLOSE) & (d.argmin(axis=0)[best_b] == i)
+    return (a.at[ok], b.at[best_b[ok]]) if ok.sum() >= 8 else None
+
+
+def place(two: tuple[Any, Any] | None, a_size: tuple[int, int], b_size: tuple[int, int]) -> Placed | None:
+    """Where b's constellation is in a, from their partners. Sizes are (width, height)."""
+    if two is None:
+        return None
+    pa, pb = two
+    move, agree = cv2.estimateAffinePartial2D(pb, pa, method=cv2.RANSAC, ransacReprojThreshold=2.5, maxIters=1500, confidence=0.995)
     if move is None or agree is None or agree.sum() < max(8, 0.25 * len(pa)):
         return None
     scale = math.hypot(move[0, 0], move[1, 0])
@@ -168,3 +190,59 @@ def fitted(info: dict[str, Any]) -> tuple[int, int]:
 def whole(a: tuple[int, int], b: tuple[int, int]) -> Placed:
     """Picture b laid over all of a. Sizes are (height, width), as numpy has them."""
     return Placed(np.array([[a[1] / b[1], 0, 0], [0, a[0] / b[0], 0]], np.float64), 0, 1.0, 1.0, a[1] / b[1], 0.0)
+
+
+def tilted(two: tuple[Any, Any] | None, a_size: tuple[int, int], b_size: tuple[int, int]) -> tuple[Any, int, float, float] | None:
+    """Where flat picture b appears in a, seen at an angle: a print on a table, a photo on a screen. Gives how b's pixels
+    go to a's, how many points agree, how much of b is in view, and how much of a it fills. Sizes are (width, height)."""
+    if two is None or len(two[0]) < 12:
+        return None
+    pa, pb = two
+    move, agree = cv2.findHomography(pb, pa, cv2.USAC_MAGSAC, 2.5, maxIters=1500, confidence=0.999)
+    if move is None or agree is None or agree.sum() < max(12, 0.25 * len(pa)):
+        return None
+    (aw, ah), (bw, bh) = a_size, b_size
+    quad = cv2.perspectiveTransform(np.array([[[0, 0], [bw, 0], [bw, bh], [0, bh]]], np.float32), move)[0]
+    if not cv2.isContourConvex(quad) or np.abs(quad).max() > 5 * SIDE:
+        return None
+    side = np.hypot(*(np.roll(quad, -1, axis=0) - quad).T)
+    if min(side) < 40 or max(side[0] / side[2], side[2] / side[0], side[1] / side[3], side[3] / side[1]) > 2.2:
+        return None  # (nobody holds a camera like that)
+    shared = cv2.intersectConvexConvex(np.array([[0, 0], [aw, 0], [aw, ah], [0, ah]], np.float32), quad)[0]
+    return move, int(agree.sum()), shared / max(cv2.contourArea(quad), 1e-6), shared / (aw * ah)
+
+
+def _even(x: Any) -> Any:
+    """Without the light it was seen in: shade, lamp and tint gone, only the picture's own shapes left."""
+    x = x - cv2.GaussianBlur(x, (0, 0), 14)
+    return x / np.sqrt(cv2.GaussianBlur(x * x, (0, 0), 14) + 20)
+
+
+def seen_flat(a: Any, b: Any, move: Any) -> tuple[float, float]:
+    """How well flat picture b matches what a shows of it, whatever the light: over all its busy parts, and in the worst
+    tenth of them. 1 is perfect."""
+    n = 192
+    bh, bw = b.shape
+    m = move @ np.diag([bw / n, bh / n, 1.0])
+    y = cv2.GaussianBlur(cv2.resize(b, (n, n), interpolation=cv2.INTER_AREA).astype(np.float32), (0, 0), 1.3)
+    src = cv2.GaussianBlur(a.astype(np.float32), (0, 0), 1.0)
+    try:
+        done = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 60, 1e-5)
+        _, fine = cv2.findTransformECC(y, src, m.astype(np.float32), cv2.MOTION_HOMOGRAPHY, done, None, 5)
+        corners = np.array([[[0, 0], [n, 0], [n, n], [0, n]]], np.float32)
+        if np.abs(cv2.perspectiveTransform(corners, fine.astype(np.float64)) - cv2.perspectiveTransform(corners, m)).max() < 12:
+            m = fine
+    except cv2.error:
+        pass
+    x = cv2.warpPerspective(src, m, (n, n), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+    x, y = _even(x)[8:-8, 8:-8], _even(y)[8:-8, 8:-8]
+    t = 16
+    k = x.shape[0] // t
+    tx, ty = (v.reshape(k, t, k, t).transpose(0, 2, 1, 3).reshape(-1, t * t) for v in (x, y))
+    tx, ty = tx - tx.mean(axis=1, keepdims=True), ty - ty.mean(axis=1, keepdims=True)
+    sx, sy = tx.std(axis=1), ty.std(axis=1)
+    busy = sy > 0.35
+    if busy.sum() < 15:
+        return 0.0, 0.0
+    alike = np.sort(((tx * ty).mean(axis=1) / (sx * sy + 1e-3))[busy])
+    return float(np.median(alike)), float(alike[len(alike) // 10])

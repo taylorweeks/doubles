@@ -118,11 +118,11 @@ def shared_sound(marks: list[Any]) -> list[tuple[int, int, float, float]]:
 # ---- the picture's rhythm, and its frames ----
 
 
-LONG = 300.0  # videos longer than this are only looked at about once a second, where they hold a whole picture
+LONG = 300.0  # videos longer than this are only skimmed: about once a second, where they hold a whole picture
 
 
-def watch(path: str, dur: float, stop: Callable[[], None]) -> tuple[Any, Any, Any]:
-    """Looks through a video: how bright and colourful it is, BEATS times a second (its rhythm; not for long ones), and
+def watch(path: str, dur: float, stop: Callable[[], None], closely: bool = True) -> tuple[Any, Any, Any]:
+    """Looks through a video: how bright and colourful it is, BEATS times a second (its rhythm; only when watching `closely`), and
     each different picture's fingerprint with when it was shown."""
     n = int(dur * BEATS)
     beat = np.full((n, 3), np.nan, np.float32)
@@ -132,7 +132,7 @@ def watch(path: str, dur: float, stop: Callable[[], None]) -> tuple[Any, Any, An
     with av.open(path) as box:
         s = _video(box)
         s.codec_context.options = {"skip_loop_filter": "all"}  # (a rough look will do, and it's quicker)
-        if dur > LONG:
+        if not closely:
             s.codec_context.skip_frame = "NONKEY"
         start = float(s.start_time * s.time_base) if s.start_time is not None else 0.0
         due = 0
@@ -155,7 +155,7 @@ def watch(path: str, dur: float, stop: Callable[[], None]) -> tuple[Any, Any, An
                 last = sig["ph"]
                 prints.append(last)
                 times.append(t)
-    if dur > LONG:
+    if not closely:
         beat = beat[:0]
     good = ~np.isnan(beat[:, 0])
     if good.sum() >= 2:

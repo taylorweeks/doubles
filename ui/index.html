@@ -11,74 +11,74 @@
   <symbol id="cross" viewBox="0 0 100 100">
     <path d="M13 16c9 7 15 14 24 23 7 6 9 10 16 16 10 10 21 19 33 31 1 1 1 3-1 3-2 0-3-1-5-2-11-9-20-19-31-29-6-6-10-11-16-17C24 32 17 27 11 20c-2-2 0-5 2-4z"/>
     <path d="M84 11c2 0 3 2 2 4-8 10-17 18-25 28-6 7-10 12-16 19-9 9-17 17-27 26-2 2-5 1-4-2 7-9 16-16 24-25 6-7 11-13 17-20C64 31 73 22 81 13c1-1 2-2 3-2z"/>
-    <path d="M17 13c12 10 24 23 37 35 11 11 22 21 34 33-13-9-25-20-37-31C39 38 28 26 17 13z" opacity=".7"/>
   </symbol>
 </svg>
 
-<main id="start" class="screen">
-  <div class="start-body">
-    <h1>Find your doubles</h1>
-    <p class="lede">Choose the folders to check. Folders inside them are included.</p>
-    <div id="drop" class="drop">
-      <ul id="folders" class="folders"></ul>
-      <div class="drop-row">
-        <button id="add" class="btn">Add folder…</button>
-        <span id="usual" class="usual"></span>
-        <span class="hint">or drag folders here</span>
-      </div>
-    </div>
-    <fieldset class="choice">
-      <legend>What counts as a duplicate?</legend>
-      <label><input type="radio" name="mode" value="exact"><span><b>Exact copies only</b><small>Identical files, whatever they’re called. Faster.</small></span></label>
-      <label><input type="radio" name="mode" value="similar" checked><span><b>Exact copies and look-alikes</b><small>Also finds copies that were resized, compressed, turned, mirrored or saved in another format</small></span></label>
-      <label><input type="radio" name="mode" value="deep"><span><b>Deep search</b><small>Also finds crops, edits, screenshots, clips from longer videos and stills from videos. Much slower the first time, most of all with many videos.</small></span></label>
-    </fieldset>
-    <div class="go"><button id="scan" class="btn primary big" disabled>Find duplicates</button><p id="start-note" class="note" role="status">Nothing is removed until you’ve looked at it and said so.</p></div>
+<button id="theme" class="icon" type="button">
+  <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
+  <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3 7 7M17 17l1.7 1.7M18.7 5.3 17 7M7 17l-1.7 1.7"/></svg>
+</button>
+
+<main id="start" class="screen narrow">
+  <h1>Doubles</h1>
+  <p class="soft">Find duplicate photos and videos.</p>
+  <div id="drop">
+    <ul id="folders"></ul>
+    <div class="row"><button id="add" class="link">Add folder</button><span id="usual"></span></div>
   </div>
+  <div class="seg wide" role="group" aria-label="How to search" id="modes">
+    <button data-mode="exact">Exact</button><button data-mode="similar">Look-alikes</button><button data-mode="deep">Deep</button>
+  </div>
+  <p id="mode-text" class="soft"></p>
+  <button id="scan" class="btn main" disabled>Scan</button>
+  <p id="start-note" role="status"></p>
 </main>
 
-<main id="working" class="screen" hidden>
-  <div class="work-body">
-    <h1 id="phase">Looking for photos and videos</h1>
-    <div class="bar" id="bar" role="progressbar" aria-labelledby="phase"><i></i></div>
-    <p id="phase-detail" class="detail"></p>
-    <button id="cancel" class="btn">Cancel</button>
-  </div>
+<main id="working" class="screen narrow" hidden>
+  <h1 id="phase">Looking for photos and videos</h1>
+  <div class="bar" id="bar" role="progressbar" aria-labelledby="phase"><i></i></div>
+  <p id="phase-detail" class="soft"></p>
+  <button id="cancel" class="link">Cancel</button>
 </main>
 
 <main id="results" class="screen" hidden>
   <header class="top">
-    <div class="sum"><h1 id="sum"></h1><p id="sum-sub"></p></div>
-    <button id="again" class="btn">Check other folders</button>
-    <div class="filters" id="filters">
-      <div class="seg" role="group" aria-label="File type"><button data-kind="all">All</button><button data-kind="photo">Photos</button><button data-kind="video">Videos</button></div>
-      <div class="seg" role="group" aria-label="Match type"><button data-match="all">All matches</button><button data-match="exact">Exact</button><button data-match="similar">Look-alikes</button><button data-match="related">Changed</button></div>
-      <button id="mark-extras" class="btn"></button>
-      <button id="clear" class="btn">Unmark all</button>
+    <button id="again" class="icon" aria-label="Back to folders" title="Back to folders"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <h1 id="sum"></h1>
+    <div class="seg" id="filters" role="group" aria-label="Show">
+      <button data-show="all">All</button><button data-show="folders">Folders</button><button data-show="photo">Photos</button><button data-show="video">Videos</button><button data-show="changed">Changed</button>
     </div>
   </header>
-  <div id="notices"></div>
-  <div id="list"></div>
-  <div id="more"></div>
-  <footer class="tray" id="tray"><p id="tray-text" role="status"></p><button id="remove" class="btn danger big"></button></footer>
+  <div class="body">
+    <div class="under"><p id="sum-sub" class="soft"></p><button id="mark-extras" class="link"></button></div>
+    <div id="notices"></div>
+    <div id="folder-list"></div>
+    <div id="list"></div>
+    <div id="more"></div>
+  </div>
+  <footer id="tray" hidden><p id="tray-text" role="status"></p><button id="clear" class="link">Clear</button><button id="remove" class="btn danger"></button></footer>
 </main>
 
-<dialog id="viewer" class="viewer" aria-label="Compare copies">
+<dialog id="viewer" aria-label="Compare copies">
+  <div class="view-top"><p id="v-words" role="status"></p><button id="v-diff" class="link" aria-pressed="false">Show differences</button><button id="v-close" class="icon" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
   <div class="view-panes">
     <figure><div class="pic"><img id="va" alt=""></div><figcaption id="ca"></figcaption></figure>
     <figure><div class="pic"><img id="vb" alt=""></div><figcaption id="cb"></figcaption></figure>
   </div>
-  <div class="view-bar"><button id="v-prev" class="btn">Previous copy</button><span id="v-pos"></span><button id="v-next" class="btn">Next copy</button><span class="hint">Hold the mouse button on a picture to zoom in on both</span><button id="v-close" class="btn">Close</button></div>
+  <div class="view-bar"><button id="v-prev" class="link">Previous</button><span id="v-pos" class="soft"></span><button id="v-next" class="link">Next</button></div>
 </dialog>
 
+<dialog id="only" class="box"><h2 id="only-title"></h2><ul id="only-list" class="lines"></ul><div class="box-row"><button id="only-ok" class="btn">Close</button></div></dialog>
+
 <dialog id="confirm" class="box">
-  <h2 id="confirm-title"></h2><p id="confirm-text"></p><p id="confirm-warn" class="warn" hidden></p>
+  <h2 id="confirm-title"></h2><p id="confirm-text" class="soft"></p><p id="confirm-warn" class="warn" hidden></p>
+  <label id="rescue-row" class="check" hidden><input type="checkbox" id="rescue"><span id="rescue-text"></span></label>
   <div class="box-row"><button id="confirm-no" class="btn">Go back</button><button id="confirm-yes" class="btn danger"></button></div>
 </dialog>
 
 <dialog id="done" class="box">
-  <h2 id="done-title"></h2><p id="done-text"></p><ul id="done-failed" class="failed"></ul>
-  <div class="box-row"><button id="done-ok" class="btn primary">Done</button></div>
+  <h2 id="done-title"></h2><p id="done-text" class="soft"></p><ul id="done-failed" class="lines"></ul>
+  <div class="box-row"><button id="done-ok" class="btn main">Done</button></div>
 </dialog>
 <script src="app.js"></script>
 </body>

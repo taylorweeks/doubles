@@ -30,7 +30,7 @@ def say(text: str) -> None:
 
 
 def open_window(app: App, address: str, work: Any = None, quiet: bool = False) -> None:
-    window: Any = webview.create_window(APP, address, width=1240, height=840, min_size=(720, 520), background_color="#e6e8e9")
+    window: Any = webview.create_window(APP, address, width=1240, height=840, min_size=(720, 520), background_color="#191b1c" if app.saved().get("theme") == "dark" else "#f6f7f7")
     shown = threading.Event()
     window.events.shown += lambda: shown.set()
 

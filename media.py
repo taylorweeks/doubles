@@ -5,6 +5,7 @@ from __future__ import annotations
 import calendar
 import io
 import math
+import sys
 import time
 import warnings
 from collections.abc import Callable
@@ -59,6 +60,10 @@ def _when(text: Any, form: str) -> int:
         return 0
 
 
+def _words(v: Any) -> str:
+    return " ".join(str(v or "").replace("\0", " ").split())[:60]
+
+
 def _square(small: Image.Image, icc: bytes | None, orientation: int) -> Pixels:
     return np.asarray(ImageOps.exif_transpose(_with(to_srgb(small, icc), orientation)).convert("RGB"))
 
@@ -78,20 +83,50 @@ def read_photo(path: str, closer: int = 0) -> tuple[dict[str, Any], Pixels, Any,
         camera = bool(exif.get(MAKE))
         info = {"w": w, "h": h, "pages": 1 if img.format in ("TIFF", "HEIF", "MPO") else getattr(img, "n_frames", 1),
                 "camera": camera, "heic": img.format == "HEIF", "taken": shot or _when(exif.get(WHEN, ""), form),
-                "shot": shot if camera else 0, "sub": str(more.get(TAKEN_SUB, "")).strip()}  # fmt: skip
+                "shot": shot if camera else 0, "sub": str(more.get(TAKEN_SUB, "")).strip(), "dated": bool(shot), "placed": bool(exif.get_ifd(0x8825).get(2)),
+                "model": _words(exif.get(272)) or _words(exif.get(MAKE)), "software": _words(exif.get(305)),
+                "plain_jpeg": img.format == "JPEG" and 37500 not in more,
+                "fbmd": b"FBMD" in (img.info.get("photoshop") or {}).get(0x0404, b"") if isinstance(img.info.get("photoshop"), dict) else False}  # fmt: skip
         icc = img.info.get("icc_profile")
         side = 128 if min(w, h) >= 128 else 64
         raw = img.info.get("exif", b"")
         if img.format in ("JPEG", "MPO"):
             need = max(side * 6, closer)
             img.draft("RGB", (need, need))  # opens big JPEGs at a fraction of their size: much faster
-        whole = flat(img)
+        whole = _apple(path, max(side * 6, closer), (w, h)) if img.format == "HEIF" and sys.platform == "darwin" else None
+        if whole:
+            icc, orientation = None, 1  # (it comes the right way up, in ordinary colours)
+        else:
+            whole = flat(img)
         rgb = _square(whole.resize((side, side), Image.Resampling.BOX), icc, orientation)
         if not closer:
             return info, rgb, None, None
         whole.thumbnail((closer, closer), Image.Resampling.BOX, reducing_gap=None)
         near = np.asarray(ImageOps.exif_transpose(_with(whole.convert("L"), orientation)))
         return info, rgb, near, _hidden(raw, w / h, orientation, icc)
+
+
+def _apple(path: str, side: int, size: tuple[int, int]) -> Image.Image | None:
+    """An iPhone photo as macOS itself reads it, `side` long at most: much faster than decoding all of it here. None if
+    anything looks off."""
+    try:
+        import Quartz as Q  # pyright: ignore
+        from Foundation import NSURL  # pyright: ignore
+
+        src = Q.CGImageSourceCreateWithURL(NSURL.fileURLWithPath_(path), None)
+        got = Q.CGImageSourceCreateThumbnailAtIndex(src, 0, {
+            Q.kCGImageSourceCreateThumbnailFromImageAlways: True, Q.kCGImageSourceCreateThumbnailWithTransform: True,
+            Q.kCGImageSourceThumbnailMaxPixelSize: side, Q.kCGImageSourceShouldCacheImmediately: True})  # fmt: skip
+        w, h = Q.CGImageGetWidth(got), Q.CGImageGetHeight(got)
+        if not w or not h or abs(w / h / (size[0] / size[1]) - 1) > 0.02:
+            return None
+        room = bytearray(w * h * 4)
+        c = Q.CGBitmapContextCreate(room, w, h, 8, w * 4, Q.CGColorSpaceCreateWithName(Q.kCGColorSpaceSRGB), Q.kCGImageAlphaNoneSkipLast)
+        Q.CGContextDrawImage(c, Q.CGRectMake(0, 0, w, h), got)
+        Q.CGContextFlush(c)
+        return Image.frombuffer("RGBX", (w, h), bytes(room), "raw", "RGBX", 0, 1).convert("RGB")
+    except Exception:
+        return None
 
 
 def _hidden(exif: bytes, shape: float, orientation: int, icc: bytes | None) -> Pixels | None:
@@ -176,7 +211,9 @@ def video_info(path: str) -> dict[str, Any]:
             w, h = h, w
         when = _when(box.metadata.get("creation_time", ""), "%Y-%m-%dT%H:%M:%S")
         return {"w": w, "h": h, "dur": dur, "fps": float(s.average_rate or 0) or 30.0, "codec": s.codec_context.name,
-                "audio": len(box.streams.audio) > 0, "taken": when}  # fmt: skip
+                "audio": len(box.streams.audio) > 0, "taken": when,
+                "model": _words(box.metadata.get("com.apple.quicktime.model") or box.metadata.get("com.android.model")),
+                "software": _words(box.metadata.get("com.apple.quicktime.software") if not box.metadata.get("com.apple.quicktime.model") else "") or _words(box.metadata.get("encoder"))}  # fmt: skip
 
 
 def _small(frame: Any) -> Pixels:
@@ -185,12 +222,17 @@ def _small(frame: Any) -> Pixels:
     return np.ascontiguousarray(np.rot90(rgb, turn)) if turn else rgb
 
 
-def video_frames(path: str, dur: float, stop: Callable[[], None]) -> Pixels:
-    """A 64x64 picture for each of frame_times."""
+def peek_times(dur: float) -> list[float]:
+    """One moment to look at first (two, for a length where a copy's might come out as another)."""
+    return sorted({2.0 ** math.floor(math.log2(dur * 0.7 * f)) for f in (0.96, 1.04)}) if dur > 0 else []
+
+
+def video_frames(path: str, times: list[float], stop: Callable[[], None]) -> Pixels:
+    """A 64x64 picture for each time."""
     out = []
     with av.open(path) as box:
         s = _video(box)
-        for t in frame_times(dur):
+        for t in times:
             out.append(_small(next(_frames(box, s, t, stop))[0]))
     return np.stack(out)
 
@@ -222,12 +264,12 @@ def gray_frames(path: str, t: float, span: float, side: int, stop: Callable[[], 
 # ---- pictures for the screen ----
 
 
-def preview(path: str, kind: str, dur: float, side: int) -> bytes:
+def preview(path: str, kind: str, dur: float, side: int, at: float | None = None, quality: int = 84) -> bytes:
     if kind == "video":
         with av.open(path) as box:
             s = _video(box)
             try:
-                frame = next(_frames(box, s, dur * 0.3, lambda: None))[0]
+                frame = next(_frames(box, s, dur * 0.3 if at is None else at, lambda: None))[0]
             except (StopIteration, av.FFmpegError):
                 box.seek(0)
                 frame = next(box.decode(s))
@@ -243,5 +285,5 @@ def preview(path: str, kind: str, dur: float, side: int) -> bytes:
             img.thumbnail((side, side), Image.Resampling.LANCZOS)
             img = ImageOps.exif_transpose(_with(to_srgb(img, icc), turned))
     out = io.BytesIO()
-    img.convert("RGB").save(out, "JPEG", quality=84)
+    img.convert("RGB").save(out, "JPEG", quality=quality)
     return out.getvalue()

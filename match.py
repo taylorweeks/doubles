@@ -98,6 +98,11 @@ def same_length(a: float, b: float) -> bool:
     return abs(a - b) <= min(1.5, max(0.25, 0.01 * max(a, b)))
 
 
+def alike_scene(x: Any, y: Any) -> bool:
+    """Whether two frames could show the same moment, give or take a fraction of a second."""
+    return difference(gray(x), gray(y))[0] <= V_SCENE and chroma(shrink(x, 8), shrink(y, 8)) <= V_CHROMA
+
+
 def compare_videos(a: dict[str, Any], b: dict[str, Any], fa: Any, fb: Any) -> bool | list[float]:
     """The same, not the same, or the moments worth a closer look: a copy with another frame rate can land a fraction of
     a second off, which in fast action looks different until the neighbouring frames are checked too."""

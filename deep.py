@@ -18,9 +18,11 @@ import stars
 if TYPE_CHECKING:
     from scanner import Item, Scan
 
+FLAT = (0.89, 0.80)  # a photo of a photo: how alike all of it is, and the worst tenth (stars.seen_flat)
 PART, EDIT = (3.5, 9.0), (2.5, 4.5)  # (whole, worst tiles) for a part of a photo, and for all of it changed
 FRAME = (4.5, 13.0)  # a video's frames are squeezed harder
 STILL = (3.5, 9.0)
+CLOSELY = 1200.0  # seconds of videos with sound that are still watched closely, when there are silent ones
 
 
 @dataclass
@@ -29,6 +31,7 @@ class Link:
     parent: int
     note: str
     sure: float
+    span: tuple[float, float] | None = None  # which seconds of the longer video this is
 
 
 def clock(s: float) -> str:
@@ -55,9 +58,9 @@ class Deep:
             self.stills(photos, videos)
         return self.links
 
-    def add(self, child: int, parent: int, note: str, sure: float) -> None:
+    def add(self, child: int, parent: int, note: str, sure: float, span: tuple[float, float] | None = None) -> None:
         with self.lock:
-            self.links.append(Link(child, parent, note, sure))
+            self.links.append(Link(child, parent, note, sure, span))
 
     def near(self, it: Item) -> Any:
         """A photo in grey, big enough to lay another over it. The last few are kept."""
@@ -75,17 +78,42 @@ class Deep:
     # ---- crops, tilts, screenshots, collages and filters ----
     def parts(self, photos: list[tuple[int, Item]]) -> None:
         self.scan.report("parts", 0)
-        pairs = stars.candidates([it.stars for _, it in photos])
+        photos = sorted(photos, key=lambda p: match.rank(p[1].rep))  # the best first, so others are said to be from it
+        pairs = stars.candidates([it.stars for _, it in photos])  # (in that order too)
+        family, joined = list(range(len(self.groups))), set[int]()
+
+        number = {id(it): n for n, it in photos}
+
+        def head(n: int) -> int:
+            while family[n] != n:
+                n = family[n]
+            return n
 
         def compare(a: Item, b: Item) -> Any:
             """[whether b is the one that belongs to a, what it is, how sure], or nothing."""
+            two = stars.partners(a.stars, b.stars)
+            return "" if two is None else straight(a, b, two) or at_an_angle(a, b, two) or ""
+
+        def at_an_angle(a: Item, b: Item, two: tuple[Any, Any]) -> Any:
+            """Whether one is a photo of the other: of a print, or of a screen."""
+            size = stars.fitted
+            for swapped in (False, True):
+                p = stars.tilted(two, size(a.info), size(b.info))
+                if p and p[2] > 0.93 and 0.1 < p[3] < 0.93 and number[id(b)] not in joined:  # (of an original, not of a crop)
+                    how = stars.seen_flat(self.near(a), self.near(b), p[0])
+                    if how[0] >= FLAT[0] and how[1] >= FLAT[1]:
+                        return [swapped, "A photo of the first photo (a print or a screen)", p[1]]
+                a, b, two = b, a, two[::-1]
+            return None
+
+        def straight(a: Item, b: Item, two: tuple[Any, Any]) -> Any:
             size, swapped = stars.fitted, False
-            p = stars.place(a.stars, b.stars, size(a.info), size(b.info))
+            p = stars.place(two, size(a.info), size(b.info))
             if p is None:
                 return ""
             if p.inside < 0.95 or p.covers > p.inside:  # b doesn't lie within a: perhaps a within b
                 a, b, swapped = b, a, True
-                p = stars.place(a.stars, b.stars, size(a.info), size(b.info))
+                p = stars.place(two[::-1], size(a.info), size(b.info))
                 if p is None or p.inside < 0.95:
                     return ""
             how_far = stars.laid_over(self.near(a), self.near(b), p)
@@ -103,10 +131,17 @@ class Deep:
 
         def look(pair: tuple[int, int]) -> None:
             (na, a), (nb, b) = photos[pair[0]], photos[pair[1]]
+            if head(na) == head(nb):  # already known to belong together: no need to look at every two of them
+                return
             if match.other_shot(a.info, b.info) or a.info["pages"] != b.info["pages"]:
                 return
             if said := self.scan.pair("part", a, b, lambda: compare(a, b)):
                 self.add(*((nb, na) if said[0] else (na, nb)), said[1], said[2])
+                with self.lock:  # (a collage of four photos doesn't make them one family: a child joins its first parent's)
+                    child = nb if said[0] else na
+                    if child not in joined and head(na) != head(nb):
+                        joined.add(child)
+                        family[max(head(na), head(nb))] = min(head(na), head(nb))
 
         self.scan.each("parts", pairs, look, max(2, self.scan.cpus))
 
@@ -147,16 +182,24 @@ class Deep:
                     memory.put(v[1].rep, "sound", None, marks[v[0]].tobytes())
 
         def see(v: tuple[int, Item]) -> None:
-            if known := memory.get(v[1].rep, "looks"):
+            closely = v[0] in close
+            if (known := memory.get(v[1].rep, "looks")) and (known[0][0] or not closely):
                 beats, prints = known[0]
                 d = known[1]
                 looks[v[0]] = (np.frombuffer(d[: beats * 12], np.float32).reshape(-1, 3), np.frombuffer(d[beats * 12 : beats * 12 + prints * 8], np.uint64),
                                np.frombuffer(d[beats * 12 + prints * 8 :], np.float32))  # fmt: skip
             else:
-                got = looks[v[0]] = sound.watch(v[1].rep.path, v[1].info["dur"], stop)
+                got = looks[v[0]] = sound.watch(v[1].rep.path, v[1].info["dur"], stop, closely)
                 memory.put(v[1].rep, "looks", [len(got[0]), len(got[1])], b"".join(x.tobytes() for x in got))
 
         self.scan.each("sound", videos, hear, max(2, self.scan.cpus), hide=True)
+        # Sound already finds the clips of videos that have it, so those are only skimmed. Silent ones are watched
+        # closely; the others too if that's quick, as a clip may have lost its sound.
+        quiet = {n for n, _ in videos if len(marks.get(n, ())) < 12}
+        close = {n for n, it in videos if n in quiet and it.info["dur"] <= sound.LONG}
+        rest = [(n, it) for n, it in videos if n not in quiet and it.info["dur"] <= sound.LONG]
+        if close and sum(it.info["dur"] for _, it in rest) <= CLOSELY:
+            close |= {n for n, _ in rest}
         self.scan.each("rhythm", videos, see, max(1, self.scan.cpus // 2), hide=True)
         self.looks = looks
         at = {n: it for n, it in videos}
@@ -164,7 +207,6 @@ class Deep:
         maybe: dict[tuple[int, int], list[float]] = {}
         for i, j, shift, _ in sound.shared_sound([marks.get(n, np.zeros((0, 2), np.uint32)) for n in order]):
             maybe.setdefault((order[i], order[j]), []).append(shift)
-        quiet = {n for n in order if len(marks.get(n, ())) < 12}
         for i, a in enumerate(order):
             stop()
             for b in order[i + 1 :]:
@@ -178,43 +220,56 @@ class Deep:
 
         def check(pair: tuple[int, int]) -> None:
             a, b = pair
+            ways = []
             for shift in maybe[pair]:
-                (pa, pb), s = ((a, b), shift) if at[a].info["dur"] >= at[b].info["dur"] else ((b, a), -shift)
+                if at[a].info["dur"] >= at[b].info["dur"] or match.same_length(at[a].info["dur"], at[b].info["dur"]):
+                    ways.append((a, b, shift))
+                if at[b].info["dur"] > at[a].info["dur"] or match.same_length(at[a].info["dur"], at[b].info["dur"]):
+                    ways.append((b, a, -shift))  # (either could be the cropped one)
+            for pa, pb, s in ways:
                 long, short = at[pa].info["dur"], at[pb].info["dur"]
-                if s < -1 or s + short > long + 1:
-                    continue  # they only overlap: neither is part of the other
-                if not (seen := self.scan.pair(f"clip {s:.1f}", at[pa], at[pb], lambda pa=pa, pb=pb, s=s: self.same_picture(at[pa], at[pb], s))):
+                first, last = max(0.0, -s), min(short, long - s)  # the part of the shorter one that's in the longer
+                if last - first < max(3.0, 0.15 * short) and last - first < short - 1:
+                    continue
+                if not (seen := self.scan.pair(f"clip {s:.1f}", at[pa], at[pb], lambda pa=pa, pb=pb, s=s, r=(first, last): self.same_picture(at[pa], at[pb], s, r))):
                     continue
                 cropped = seen < 0.88
-                if match.same_length(long, short):
+                if s < -1 or s + short > long + 1:
+                    self.add(pb, pa, f"Overlaps the longer video: shares its {clock(s + first)} to {clock(s + last)}", 60.0 + last - first, None if cropped else (s, s + short))
+                elif match.same_length(long, short):
                     self.add(pb, pa, "The same video, cropped" if cropped else "The same video, edited", 100.0)
                 else:
-                    self.add(pb, pa, f"{clock(s)} to {clock(s + short)} of the longer video{', cropped' if cropped else ''}", 100.0 + short)
+                    self.add(pb, pa, f"{clock(s)} to {clock(s + short)} of the longer video{', cropped' if cropped else ''}", 100.0 + short, None if cropped else (s, s + short))
                 return
 
         self.scan.each("clips", list(maybe), check, max(1, self.scan.cpus // 2))
 
-    def same_picture(self, a: Item, b: Item, shift: float) -> float | None:
+    def same_picture(self, a: Item, b: Item, shift: float, within: tuple[float, float]) -> float | None:
         """Whether b's picture is a's from `shift` seconds in (a shared song isn't enough), and how much of it b shows."""
-        stop, dur = self.scan.stop, b.info["dur"]
+        stop, (first, last) = self.scan.stop, within
         good, telling, covers = 0, 0, []
         for part in (0.15, 0.35, 0.5, 0.65, 0.85):
-            t = dur * part
+            t = first + (last - first) * part
             mine = media.gray_frames(b.rep.path, t, 0.0, stars.SIDE, stop, 1)[0]
-            sb = stars.find(mine[1])
+            sb = stars.find(mine[1], stars.SIDE)
             if len(sb.look) < 12:
                 continue
             telling += 1
             best = None
-            for _, g in media.gray_frames(a.rep.path, mine[0] + shift, 0.14, stars.SIDE, stop):
-                p = stars.place(stars.find(g), sb, g.shape[::-1], mine[1].shape[::-1])
-                if p and p.inside > 0.93 and match.within(stars.laid_over(g, mine[1], p), FRAME):
+            want = mine[0] + shift
+            near = media.gray_frames(a.rep.path, want, 0.14, stars.SIDE, stop)
+            near.sort(key=lambda f: abs(f[0] - want))
+            for _, g in [near[0], *[max(side, key=lambda f: abs(f[0] - want)) for side in ([f for f in near[1:] if f[0] < want], [f for f in near[1:] if f[0] > want]) if side]]:
+                p = stars.place(stars.partners(stars.find(g, stars.SIDE), sb), g.shape[::-1], mine[1].shape[::-1])
+                if p is None:
+                    break  # (not even the same scene)
+                if p.inside > 0.93 and match.within(stars.laid_over(g, mine[1], p), FRAME):
                     best = p
                     break
             if best:
                 good += 1
                 covers.append(best.covers)
-            if telling - good >= 3:
+            if telling - good >= (2 if not good else 3):
                 return None
         return float(np.median(covers)) if good >= 2 and good >= 0.6 * telling else None
 
@@ -253,13 +308,24 @@ class Deep:
 
     def moment(self, it: Item, video: Item, about: float) -> float | None:
         """When a video shows just this photo, near a given time."""
-        reach = 0.7 if video.info["dur"] > sound.LONG else 0.35
+        reach = 0.7  # (a skimmed video was only looked at about once a second)
         mine, best = self.near(it), None
         for t, g in media.gray_frames(video.rep.path, about, reach, stars.SIDE, self.scan.stop, 50):
             d = stars.laid_over(g, mine, stars.whole(g.shape, mine.shape))
             if match.within(d, STILL) and (best is None or d[1] < best[0]):
                 best = (d[1], max(t, 0.001))
         return best[1] if best else None
+
+
+def whole_of(links: list[Link], dur: float, parent: int) -> bool:
+    """Whether several clips, laid end to end or overlapping, make up all of a longer video."""
+    spans = sorted(x.span for x in links if x.parent == parent and x.span)
+    reached = 0.0
+    for first, last in spans:
+        if first > reached + 0.7:
+            return False
+        reached = max(reached, last)
+    return len(spans) >= 2 and reached >= dur - 0.7 and all(b - a < 0.95 * dur for a, b in spans)
 
 
 def settle(links: list[Link]) -> dict[int, tuple[int, str]]:

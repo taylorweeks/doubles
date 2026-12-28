@@ -42,7 +42,9 @@ for g in r["groups"]:
         wrong.append("+".join(sorted(bases)) + ": " + "; ".join(f["note"] for f in g["files"] if f["note"]))
 for k, (ok, of, missed) in kinds.items():
     print(f"  {k:22} {ok}/{of}  {', '.join(sorted(notes[k]))[:110]}  {'missed: ' + ' '.join(missed) if missed else ''}")
+whole = [g["say"] for g in r["groups"] if g["say"]]
+print("said of a group:", whole)
 print("wrong:", wrong or "none")
 found, of = (sum(v[i] for k, v in kinds.items() if not k.startswith("not ")) for i in (0, 1))
 print(f"found {found}/{of}")
-sys.exit(0 if found >= 0.9 * of and len(wrong) <= 2 else 1)
+sys.exit(0 if found >= 0.9 * of and len(wrong) <= 2 and len(whole) == 1 else 1)
