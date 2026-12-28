@@ -81,7 +81,7 @@ class App:
         if self.updater.state == "ready":
             self.reopen = True
             self.close()
-        elif self.updater.state:
+        elif self.updater.state == "by-hand":
             webbrowser.open(updates.PAGE)
 
     def set_theme(self, theme: str) -> None:

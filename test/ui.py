@@ -35,5 +35,5 @@ with sync_playwright() as p:
     bad = page.request.get(address.rsplit("/", 2)[0] + "/wrong/index.html").status
     out = page.request.post(address.rsplit("/", 1)[0] + "/_remove", data="[[]]").json()
     print("wrong secret:", bad, "| private function:", out)
-    assert r["left"] == selftest.KEPT and r["in_bin"] == 4 and not errors and bad == 404 and "error" in out
+    assert r["left"] == selftest.KEPT and r["in_bin"] == 4 and r["picks"] == selftest.PICKS and not errors and bad == 404 and "error" in out
 print("ok")

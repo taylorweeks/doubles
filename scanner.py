@@ -455,7 +455,7 @@ class Scan:
                     listed.append(((bool(it.note), *match.rank(f)), variant, f, it.note, it.way))
             listed.sort(key=lambda x: x[0])
             fs = [{"path": f.path, "name": f.name, "dir": f.dir, "ext": f.ext, "kind": f.kind, "size": f.size, "mtime": f.mtime, "date": f.date * 1000,
-                   "w": f.info.get("w", 0), "h": f.info.get("h", 0), "dur": f.info.get("dur", 0), "taken": f.info.get("taken", 0) * 1000, "variant": v, "note": note, "way": way,
+                   "w": f.info.get("w", 0), "h": f.info.get("h", 0), "dur": f.info.get("dur", 0), "taken": f.info.get("taken", 0) * 1000, "variant": v, "note": note, "more": deep.holds_more(note), "way": way,
                    "from": origin.of(f.name, f.info), **{k: f.info.get(k, False) for k in ("dated", "placed", "plain_jpeg")}}
                   for _, v, f, note, way in listed]  # fmt: skip
             groups.append({"kind": fs[0]["kind"], "match": "related" if any(f["note"] for f in fs) else "exact" if len(c) == 1 else "similar", "files": fs, "say": next((it.say for it in c if it.say), "")})

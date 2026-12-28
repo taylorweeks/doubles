@@ -128,7 +128,13 @@ def steps(window: Any, lib: Path, out: Path, found: dict[str, Any]) -> None:
     found["previews"], found["notes"] = seen, "; ".join(notes)
     found["marked_first"] = window.evaluate_js("document.getElementById('tray-text').textContent")
     shot("2-results")
-    window.evaluate_js("document.getElementById('mark-extras').click(); document.querySelectorAll('.cover')[0].click(); document.querySelector('.shot .frame').click()")
+    # every copy marked in one click, with or without the changed ones; the same click again takes the marks away
+    tray = "document.getElementById('tray').hidden ? '' : document.getElementById('tray-text').textContent"
+    found["picks"] = []
+    for pick in ("changed", "exact", "exact", "copies"):
+        window.evaluate_js(f"document.querySelector('[data-pick={pick}]').click()")
+        found["picks"].append(window.evaluate_js(tray).split(" ")[0])
+    window.evaluate_js("document.querySelectorAll('.cover')[0].click(); document.querySelector('.shot .frame').click()")
     found["one_large"] = wait("document.getElementById('va').naturalWidth > 0 && document.getElementById('second').hidden")
     window.evaluate_js("document.querySelectorAll('#v-strip button')[1].click()")
     wait("document.getElementById('va').naturalWidth > 0 && document.getElementById('vb').naturalWidth > 0")
@@ -151,6 +157,7 @@ def steps(window: Any, lib: Path, out: Path, found: dict[str, Any]) -> None:
 
 
 KEPT = ["IMG_1.jpg", "IMG_2.heic", "IMG_3 cropped.jpg", "IMG_3.jpg", "clip.mp4", "other.mp4"]
+PICKS = ["5", "1", "", "4"]  # how many files each choice marks
 
 
 def self_test(folder: Path, out: Path) -> None:
@@ -168,7 +175,7 @@ def self_test(folder: Path, out: Path) -> None:
         r: dict[str, Any] = {"passed": False}
         try:
             steps(window, lib, out, r)
-            r["passed"] = r["left"] == KEPT and r["in_bin"] == 4 and len(r["groups"]) == r["cards"] == 4 and r["list"] == "list" and r["previews"] == 9 and "Cropped" in r["notes"].split("; ") and r["one_large"] and r["theme"] in ("light", "dark") and r["asks_first"]
+            r["passed"] = r["left"] == KEPT and r["in_bin"] == 4 and len(r["groups"]) == r["cards"] == 4 and r["list"] == "list" and r["previews"] == 9 and "Cropped" in r["notes"].split("; ") and r["picks"] == PICKS and r["one_large"] and r["theme"] in ("light", "dark") and r["asks_first"]
         except BaseException as exc:
             r["error"] = repr(exc)
             r["seen"] = window.evaluate_js("JSON.stringify([document.body.innerText.slice(0, 600), [...document.querySelectorAll('img')].map((i) => [i.src.split('/').slice(-2).join('/'), i.complete, i.naturalWidth])])")
@@ -176,6 +183,45 @@ def self_test(folder: Path, out: Path) -> None:
         os._exit(0 if r["passed"] else 1)
 
     open_window(app, address, work, quiet=True)
+
+
+def quit_test(folder: Path, out: Path) -> None:
+    """Cmd+Q on a Mac, with a new version waiting: it should be put in place. This process ends there, so whether it was
+    is for build.yml to see. The report only says how far it got."""
+    import subprocess
+
+    import AppKit
+    from PyObjCTools import AppHelper
+
+    import updates
+    from app import App, serve
+    from window import open_window
+
+    os.environ["DOUBLES_DATA"] = str(folder / "data")
+    it = updates.place()
+    assert it
+    staged = updates.beside(it, "new")
+    subprocess.run(["/usr/bin/ditto", str(it), str(staged)], check=True)
+    app = App()
+    app.updater.staged, app.updater.state = staged, "ready"
+    _, address = serve(app)
+
+    def press() -> None:
+        key = AppKit.NSEvent.keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode_(
+            AppKit.NSEventTypeKeyDown, (0, 0), AppKit.NSEventModifierFlagCommand, 0, 0, None, "q", "q", False, 12)  # fmt: skip
+        out.write_text("Cmd+Q pressed", "utf-8")
+        if not AppKit.NSApp.mainMenu().performKeyEquivalent_(key):
+            out.write_text("Nothing in the menu answers to Cmd+Q", "utf-8")
+
+    def work(window: Any) -> None:
+        time.sleep(3)
+        AppHelper.callAfter(press)
+        time.sleep(30)
+        os._exit(1)
+
+    open_window(app, address, work, quiet=True)
+    out.write_text("The window closed, but the app wasn't quit", "utf-8")
+    os._exit(1)
 
 
 def update_test(files: Path, out: Path) -> None:
@@ -211,7 +257,7 @@ def update_test(files: Path, out: Path) -> None:
                 u.look()
                 raise SystemExit("took a broken download")
             except ValueError:
-                assert not u.state and not u.finish()
+                assert not u.state and not u.newer and not u.finish()
         (files / updates.MANIFEST).write_text(json.dumps(told), "utf-8")
         u = updates.Updater(files / "work", page)
         u.look()

@@ -27,6 +27,7 @@ FRAME = (4.5, 13.0)  # a video's frames are squeezed harder
 STILL = (3.5, 9.0)
 FINER = 1.3  # how much more detail than that an original has (stars.finer)
 COLLAGE = "A screenshot or collage with this photo in it"
+OVERLAPS = "Overlaps the longer video"
 FRAMED = 1.6  # past this, a picture found inside another has an edge around it (stars.framed)
 CLOSELY = 1200.0  # seconds of videos with sound that are still watched closely, when there are silent ones
 
@@ -271,7 +272,7 @@ class Deep:
                     continue
                 cropped = seen < 0.88
                 if s < -1 or s + short > long + 1:
-                    self.add(pb, pa, f"Overlaps the longer video: shares its {clock(s + first)} to {clock(s + last)}", 60.0 + last - first, None if cropped else (s, s + short))
+                    self.add(pb, pa, f"{OVERLAPS}: shares its {clock(s + first)} to {clock(s + last)}", 60.0 + last - first, None if cropped else (s, s + short))
                 elif match.same_length(long, short):
                     self.add(pb, pa, "The same video, cropped" if cropped else "The same video, edited", 100.0)
                 else:
@@ -362,6 +363,11 @@ def whole_of(links: list[Link], dur: float, parent: int) -> bool:
             return False
         reached = max(reached, last)
     return len(spans) >= 2 and reached >= dur - 0.7 and all(b - a < 0.95 * dur for a, b in spans)
+
+
+def holds_more(note: str) -> bool:
+    """Whether a file with this note shows something that the one it goes with doesn't."""
+    return note == COLLAGE or note.startswith(OVERLAPS)
 
 
 def settle(links: list[Link]) -> dict[int, tuple[int, str]]:

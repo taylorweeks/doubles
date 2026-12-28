@@ -49,6 +49,25 @@ def web_view() -> None:
         subprocess.run([str(setup), "/silent", "/install"], check=False, timeout=600, **updates.NO_WINDOW)
 
 
+def leave(app: App) -> None:
+    """The last thing the app does, however it's closed."""
+    app.cancel()
+    try:
+        app.updater.finish(app.reopen)
+    finally:
+        os._exit(0)  # (a photo still being read doesn't keep a closed app around)
+
+
+def when_quit(then: Any) -> None:
+    """Cmd+Q, Quit in the Dock and logging out end a Mac app on the spot: open_window never returns, so this is told."""
+    if sys.platform != "darwin":
+        return
+    import AppKit
+    import Foundation
+
+    Foundation.NSNotificationCenter.defaultCenter().addObserverForName_object_queue_usingBlock_(AppKit.NSApplicationWillTerminateNotification, None, None, lambda _: then())
+
+
 def open_window(app: App, address: str, work: Any = None, quiet: bool = False) -> None:
     window: Any = webview.create_window(APP, address, width=1240, height=840, min_size=(720, 520), background_color="#191b1c" if app.saved().get("theme") == "dark" else "#f6f7f7")
     shown = threading.Event()
@@ -78,6 +97,7 @@ def open_window(app: App, address: str, work: Any = None, quiet: bool = False) -
             os._exit(1)
 
     threading.Thread(target=watch, daemon=True).start()
+    when_quit(lambda: leave(app))
     try:
         webview.start(work, (window,) if work else None, gui="edgechromium" if sys.platform == "win32" else None, private_mode=False, storage_path=str(app.folder / "window"))
     except Exception as exc:
@@ -96,11 +116,7 @@ def main() -> None:
     web_view()
     app.updater.start()
     open_window(app, address)
-    app.cancel()
-    try:
-        app.updater.finish(app.reopen)
-    finally:
-        os._exit(0)  # (a photo still being read doesn't keep a closed app around)
+    leave(app)
 
 
 if __name__ == "__main__":
@@ -110,8 +126,8 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == home.UNINSTALL:
         home.uninstall(data_folder())
         sys.exit()
-    if len(sys.argv) > 3 and sys.argv[1] in ("--self-test", "--self-test-update"):
+    if len(sys.argv) > 3 and sys.argv[1] in ("--self-test", "--self-test-update", "--self-test-quit"):
         import selftest
 
-        (selftest.self_test if sys.argv[1] == "--self-test" else selftest.update_test)(Path(sys.argv[2]), Path(sys.argv[3]))
+        {"--self-test": selftest.self_test, "--self-test-update": selftest.update_test, "--self-test-quit": selftest.quit_test}[sys.argv[1]](Path(sys.argv[2]), Path(sys.argv[3]))
     main()

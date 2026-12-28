@@ -1,5 +1,7 @@
 """Files that must never be offered, files that changed since the scan, cancelling, and speed with a big library."""
 
+import io
+import json
 import os
 import shutil
 import sys
@@ -113,6 +115,44 @@ assert said["rescued"] == 1 and len(said["moved"]) == 2 and not said["failed"], 
 assert Image.open(kept).getexif().get_ifd(34665)[36867] == "2021:02:03 04:05:06" and Image.open(kept).tobytes() == before
 assert Path(str(kept) + ".trashed").exists()
 print("whole folders and rescued dates: ok")
+
+# a newer version arriving while one waits: the waiting one stays good until the new one has come down whole
+import updates  # noqa: E402
+
+apps = top / "apps"
+apps.mkdir()
+here = apps / "Doubles.app"
+here.write_text("2.0.1")
+updates.place, updates.version, updates.hello = lambda: here, lambda: "2.0.1", lambda it: it.read_text()  # type: ignore[assignment]
+updates._unpack = lambda got, to: (during.append((u.state, u.newer, u.staged)), shutil.copyfile(got, to))  # type: ignore[assignment]
+u, during, fetched = updates.Updater(top / "data"), [], []
+
+
+def offer(version: str, whole: bool = True) -> None:
+    def fetch(to: Path, *_: object) -> None:
+        fetched.append((u.state, u.newer, u.staged))
+        if not whole:
+            raise ValueError("The download isn't whole")
+        to.write_text(version)
+
+    u._open = lambda name: io.BytesIO(json.dumps({"version": version, "files": {updates.FILE: {"size": 1, "sha256": ""}}}).encode())  # type: ignore[method-assign]
+    u._fetch = fetch  # type: ignore[method-assign]
+    try:
+        u.look()
+    except ValueError:
+        assert not whole
+
+
+waits = apps / ".Doubles-new.app"
+offer("2.0.2", whole=False)
+assert (u.state, u.newer, u.staged) == ("", "", None) and fetched == [("downloading", "2.0.2", None)] and not u.finish()
+offer("2.0.2")
+assert (u.state, u.newer, u.staged) == ("ready", "2.0.2", waits)
+offer("2.0.3", whole=False)
+assert (u.state, u.newer, u.staged) == ("ready", "2.0.2", waits) and waits.read_text() == "2.0.2"
+offer("2.0.3")
+assert during[-1] == ("downloading", "2.0.3", None) and u.finish() and not u.finish() and here.read_text() == "2.0.3" and os.listdir(apps) == ["Doubles.app"]
+print("a second update while one waits: ok")
 
 # cancelling
 many = top / "many"

@@ -23,7 +23,7 @@ import certifi
 PAGE = "https://github.com/taylorweeks/doubles/releases/latest"
 MANIFEST = "update.json"
 FILE = "Doubles.exe" if sys.platform == "win32" else "Doubles.dmg"
-EVERY = 6 * 3600.0
+EVERY = 3600.0
 LARGEST = 1 << 30
 HELLO = "--hello"  # asks a build to load all of itself, write its version to a file, and end
 NO_WINDOW: dict[str, Any] = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
@@ -60,7 +60,7 @@ def clean_env() -> dict[str, str]:
 class Updater:
     def __init__(self, folder: Path, page: str = PAGE) -> None:
         self.folder, self.page = folder / "update", page
-        self.state = ""  # "", "ready", or "by-hand" when there's one that can't be put in place
+        self.state = ""  # "", "downloading", "ready", or "by-hand" when there's one that can't be put in place
         self.newer = ""
         self.staged: Path | None = None
         self.lock = threading.Lock()
@@ -96,18 +96,26 @@ class Updater:
         if it is None:
             self.state, self.newer = "by-hand", new
             return
-        shutil.rmtree(self.folder, ignore_errors=True)
-        self.folder.mkdir(parents=True)
-        got = self.folder / FILE
-        self._fetch(got, int(about["size"]), str(about["sha256"]))
         staged = beside(it, "new")
-        clear(staged)
+        before = self.state, self.newer
+        self.state, self.newer = "downloading", new
         try:
+            shutil.rmtree(self.folder, ignore_errors=True)
+            self.folder.mkdir(parents=True)
+            got = self.folder / FILE
+            self._fetch(got, int(about["size"]), str(about["sha256"]))
+            with self.lock:  # (one that was waiting makes way only now, so closing can't put half of this in place)
+                self.staged = None
+            clear(staged)
             _unpack(got, staged)
             if hello(staged) != new:
                 raise ValueError("The new version doesn't open")
         except BaseException:
-            clear(staged)
+            if self.staged:
+                self.state, self.newer = before
+            else:
+                clear(staged)
+                self.state = self.newer = ""  # (so the next look tries again)
             raise
         finally:
             shutil.rmtree(self.folder, ignore_errors=True)
@@ -131,7 +139,10 @@ class Updater:
     def finish(self, reopen: bool = False) -> bool:
         """Puts the new version in place, as the last thing this one does. The old one goes back if that fails."""
         with self.lock:
-            staged, self.staged = self.staged, None
+            return self._swap(reopen)
+
+    def _swap(self, reopen: bool) -> bool:
+        staged, self.staged = self.staged, None
         it = place()
         if not staged or not it or not staged.exists():
             return False

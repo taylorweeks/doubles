@@ -129,11 +129,26 @@ $('again').onclick = () => { say(); show('start'); };
 // ---- results ----
 // A crop, a clip or an edit isn't a spare copy: it's shown, but only ever marked by hand. `extras` are the plain ones.
 const extras = (g) => { const best = g.files.find((f) => !f.note) || g.files[0]; return g.files.filter((f) => f !== best && !f.note); };
-const hasExtras = (g) => extras(g).some((f) => !out.has(f.id));
+// What each way of marking many at once would mark in a group. If the best one was marked by hand, the one chosen instead
+// still stays. A changed version that may hold more than the best does is left for a person to mark: a collage or a clip that
+// runs on past the longer video (`more`), or a crop with more pixels than the whole.
+const PICKS = {
+  exact: ['Mark the copies that are the same byte for byte', () => false],
+  copies: ['Mark every copy, and keep the best of each', (f) => !f.note],
+  changed: ['Mark every copy, crop, edit and clip, and keep the best of each. Any that may hold more than the best one, such as collages, are left to you', (f, keep) => !f.more && !(pixels(f) > 1.02 * pixels(keep) && !f.note.startsWith('Enlarged'))],
+};
+function wanted(g, pick) {
+  const left = g.files.filter((f) => !out.has(f.id)), b = best(g), keep = left.includes(b) ? b : left.find((f) => !f.note) || left[0];
+  if (keep.note && !b.note) return g.files.filter((f) => out.has(f.id));   // only a changed one is being kept, by choice
+  const seen = new Set(), fits = keep.note ? () => false : PICKS[pick][1], go = new Set();
+  // (of files that are the same, one that isn't marked yet is the one that stays)
+  for (const f of new Set([keep, ...left, ...g.files])) { if (f !== keep && (seen.has(f.variant) || fits(f, keep))) go.add(f); seen.add(f.variant); }
+  return g.files.filter((f) => go.has(f));
+}
 function openResults(r) {
   groups = r.groups; whole = r.folders; scanNo++; out.clear(); index(); showing = 'all'; opened = null;
   // Byte-for-byte copies are safe to mark straight away. The rest wait for a person to look.
-  for (const g of groups) { const seen = new Set(); for (const f of g.files) seen.has(f.variant) ? out.add(f.id) : seen.add(f.variant); }
+  for (const g of groups) for (const f of wanted(g, 'exact')) out.add(f.id);
   checked = `${many(r.totals.photos, 'photo')} and ${many(r.totals.videos, 'video')} checked`;
   notices(r.skipped); show('results'); refresh();
 }
@@ -278,10 +293,27 @@ function tally() {
   const list = [...out].map((id) => byId.get(id));
   $('tray').hidden = !list.length || $('results').hidden;
   $('tray-text').textContent = `${many(list.length, 'file')} marked, ${size(list.reduce((n, f) => n + f.size, 0))}`; $('remove').textContent = `Move to ${bin()}`;
-  const loose = visible.filter(hasExtras).length;
-  $('mark-extras').hidden = !loose; $('mark-extras').textContent = `Keep only the best in ${loose === 1 ? '1 more group' : `${num(loose)} more groups`}`;
+  drawPicks();
 }
-$('mark-extras').onclick = () => { for (const g of visible) if (hasExtras(g)) { out.delete((g.files.find((f) => !f.note) || g.files[0]).id); extras(g).forEach((f) => out.add(f.id)); paint(g); } drawWhole(); tally(); };
+function drawPicks() {
+  const now = visible.reduce((n, g) => n + g.files.filter((f) => out.has(f.id)).length, 0), would = {}, on = {};
+  for (const p in PICKS) {
+    const all = visible.map((g) => wanted(g, p)); would[p] = all.reduce((n, l) => n + l.length, 0);
+    on[p] = now > 0 && would[p] === now && all.every((l) => l.every((f) => out.has(f.id)));
+  }
+  const offered = { exact: would.exact && would.exact < would.copies, copies: would.copies, changed: would.changed > would.copies };
+  for (const b of $('picks').querySelectorAll('button')) {
+    const p = b.dataset.pick; b.hidden = !offered[p]; b.title = PICKS[p][0]; b.setAttribute('aria-pressed', on[p]); b.querySelector('i').textContent = num(would[p]);
+  }
+  $('picks').hidden = !Object.values(offered).some(Boolean);
+}
+// Marks just these, among what's shown; clicking the one that's on takes the marks away.
+$('picks').onclick = (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  const off = b.getAttribute('aria-pressed') === 'true';
+  for (const g of visible) { const want = off ? [] : wanted(g, b.dataset.pick); g.files.forEach((f) => out.delete(f.id)); want.forEach((f) => out.add(f.id)); paint(g); }
+  drawWhole(); tally();
+};
 $('clear').onclick = () => { out.clear(); for (const g of visible) paint(g); drawWhole(); tally(); };
 $('filters').onclick = (e) => { if (e.target.dataset.show) { showing = e.target.dataset.show; refresh(); } };
 
@@ -335,9 +367,9 @@ for (const p of document.querySelectorAll('.pic')) {   // press and hold to look
 
 // ---- removing ----
 $('remove').onclick = async () => {
-  const list = [...out].map((id) => byId.get(id)), worse = groups.filter(losesQuality).length;
+  const list = [...out].map((id) => byId.get(id)), worse = groups.filter(losesQuality).length, changed = list.filter((f) => f.note).length;
   $('confirm-title').textContent = `Move ${many(list.length, 'file')} to the ${bin()}?`;
-  $('confirm-text').textContent = `Frees ${size(list.reduce((n, f) => n + f.size, 0))} once the ${bin()} is emptied. At least one from every group stays.`;
+  $('confirm-text').textContent = `Frees ${size(list.reduce((n, f) => n + f.size, 0))} once the ${bin()} is emptied. At least one from every group stays.${changed ? ` ${changed === list.length ? (changed === 1 ? 'It’s a changed version' : 'All are changed versions') : `${num(changed)} of the files ${changed === 1 ? 'is a changed version' : 'are changed versions'}`}, such as a crop, an edit or a clip.` : ''}`;
   $('confirm-warn').hidden = !worse; $('confirm-warn').textContent = worse ? `In ${many(worse, 'group')}, you’re removing the best version and keeping a smaller or changed one.` : '';
   $('confirm-yes').textContent = `Move to ${bin()}`; $('confirm-yes').disabled = $('confirm-no').disabled = false;
   const n = await ask('rescuable', [...out]);
@@ -367,8 +399,11 @@ $('done-ok').onclick = () => $('done').close();
 // ---- updates ----
 async function updates() {
   const u = await ask('update').catch(() => null);
-  if (u && u.state) { $('update').hidden = false; $('update').textContent = u.state === 'ready' ? `Version ${u.newer} is ready. Restart to use it` : `Version ${u.newer} is out. Download it`; }
-  setTimeout(updates, u && u.state === 'ready' ? 3600e3 : 20e3);
+  if (u) {
+    $('update').hidden = !u.state; $('update').disabled = u.state === 'downloading';
+    $('update').textContent = { downloading: 'Downloading update', ready: `Version ${u.newer} is ready. Restart to use it`, 'by-hand': `Version ${u.newer} is out. Download it` }[u.state] || '';
+  }
+  setTimeout(updates, 5e3);
 }
 $('update').onclick = () => ask('use_update');
 updates();

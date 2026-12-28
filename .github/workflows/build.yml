@@ -102,6 +102,17 @@ jobs:
           "$app" --self-test-update "$RUNNER_TEMP/from" "$PWD/report/update.json" || code=$?
           cat report/update.json
           exit $code
+      # Cmd+Q with a new version waiting: the waiting one should now be the app (selftest.quit_test)
+      - name: Quit with an update waiting (Mac)
+        if: env.NAME == 'mac'
+        timeout-minutes: 5
+        run: |
+          app="$RUNNER_TEMP/installed/Doubles.app"; was=$(stat -f %i "$app")
+          "$app/Contents/MacOS/Doubles" --self-test-quit "$RUNNER_TEMP/quit" "$PWD/report/quit.txt" || { cat report/quit.txt; exit 1; }
+          cat report/quit.txt; ls -la "$RUNNER_TEMP/installed"
+          [ "$(stat -f %i "$app")" != "$was" ]
+          [ ! -e "$RUNNER_TEMP/installed/.Doubles-new.app" ]
+          codesign --verify --deep --strict "$app"
       # opened from a download, as a person does: it moves in, opens from there, and tidies up after itself
       - name: Opened from Downloads (Windows)
         if: env.NAME == 'windows'

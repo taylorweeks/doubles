@@ -18,7 +18,9 @@ Mac, into your programs folder on Windows, with a Start menu and desktop shortcu
 
 **How it works.** Choose folders, pick what to find (**Exact**, **Resized** or **Edited**) and click **Scan**. You get one tile
 for each photo; click it to see its copies, click a copy to enlarge it, and a second one to compare them. Exact copies come
-already marked; the rest wait for you to look. Nothing moves until you confirm. Files then go to the Recycle Bin or Trash, and at least one copy in every group
+already marked; the rest wait for you to look. To go faster, mark them all at once: exact copies, all copies, or changed
+versions too, keeping the best of each. Changed versions that may hold more than the one you're keeping, such as collages and
+screenshots, are left for you. Nothing moves until you confirm. Files then go to the Recycle Bin or Trash, and at least one copy in every group
 always stays.
 
 **What it leaves alone.** Apple Photos and other photo libraries (removing files inside one can damage it), files stored
@@ -45,7 +47,7 @@ notices when a "bigger" copy was only **enlarged** from a small one.
 **Nothing else to install.** Everything Doubles needs is in the one download. Its window is drawn by the web view your
 computer already has: Edge's on Windows, Safari's on a Mac.
 
-**Updates.** Doubles checks this page for a newer version while it's open, and puts it in place when you close it.
+**Updates.** Doubles checks this page for a newer version every hour while it's open, and puts it in place when you close it.
 
 **Private.** Your photos never leave your computer. Looking for updates is the only thing Doubles goes online for.
 
