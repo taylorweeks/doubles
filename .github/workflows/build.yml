@@ -49,6 +49,9 @@ jobs:
           Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile MicrosoftEdgeWebview2Setup.exe
           $s = Get-AuthenticodeSignature MicrosoftEdgeWebview2Setup.exe
           if ($s.Status -ne "Valid" -or $s.SignerCertificate.Subject -notmatch "O=Microsoft Corporation") { throw "Not Microsoft's" }
+      - name: Tell apart the parts that several libraries bring
+        if: env.NAME == 'mac'
+        run: python macnames.py
       - run: pyinstaller --noconfirm Doubles.spec
       - name: Make the disk image
         if: env.NAME == 'mac'
