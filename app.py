@@ -70,6 +70,9 @@ class App:
     def save(self, **new: Any) -> None:
         self.settings.write_text(json.dumps(self.saved() | new), "utf-8")
 
+    def set_view(self, view: str) -> None:
+        self.save(view="list" if view == "list" else "grid")
+
     def update(self) -> dict[str, str]:
         return {"version": updates.version(), "newer": self.updater.newer, "state": self.updater.state}
 
@@ -88,7 +91,7 @@ class App:
         saved = self.saved()
         home = Path.home()
         usual = [("Pictures", "Pictures"), ("Movies", "Movies") if sys.platform == "darwin" else ("Videos", "Videos"), ("Downloads", "Downloads"), ("Desktop", "Desktop")]
-        return {"platform": sys.platform, "folders": self.check_folders(saved.get("folders", [])), "mode": saved.get("mode", "similar"), "theme": saved.get("theme", ""),
+        return {"platform": sys.platform, "folders": self.check_folders(saved.get("folders", [])), "mode": saved.get("mode", "similar"), "theme": saved.get("theme", ""), "view": "list" if saved.get("view") == "list" else "grid",
                 "usual": [{"label": label, "path": str(home / name)} for label, name in usual if (home / name).is_dir()]}  # fmt: skip
 
     def check_folders(self, names: list[str]) -> list[str]:
@@ -271,7 +274,7 @@ class awake:  # noqa: N801
             self.keeper.terminate()
 
 
-ASKED = {"start_info", "check_folders", "pick_folders", "take_dropped", "look_in", "scan", "cancel", "remove", "reveal", "open", "differ", "rescuable", "set_theme", "update", "use_update"}
+ASKED = {"start_info", "check_folders", "pick_folders", "take_dropped", "look_in", "scan", "cancel", "remove", "reveal", "open", "differ", "rescuable", "set_theme", "set_view", "update", "use_update"}
 # ('unsafe-eval' is how pywebview talks to the page; only the app's own scripts ever load)
 POLICY = "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"
 

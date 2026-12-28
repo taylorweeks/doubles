@@ -105,15 +105,30 @@ def steps(window: Any, lib: Path, out: Path, found: dict[str, Any]) -> None:
     found["browser"] = window.evaluate_js("navigator.userAgent")
     shot("1-start")
     window.evaluate_js("document.getElementById('scan').click()")
-    wait("document.querySelectorAll('.group').length > 0", 120)
-    window.evaluate_js("document.querySelectorAll('.frame img').forEach((i) => { i.loading = 'eager'; })")  # (Safari's waits for a scroll)
-    wait("[...document.querySelectorAll('.frame img')].every((i) => i.complete && i.naturalWidth > 0)")
-    found["previews"] = window.evaluate_js("document.querySelectorAll('.frame img').length")
-    found["groups"] = json.loads(window.evaluate_js("JSON.stringify([...document.querySelectorAll('.group')].map((g) => [g.querySelector('.free').textContent, ...[...g.querySelectorAll('.name')].map((n) => n.title)]))"))
+    eager = "document.querySelectorAll('#list img').forEach((i) => { i.loading = 'eager'; })"  # (Safari's waits for a scroll)
+    drawn = "[...document.querySelectorAll('#list img')].every((i) => i.complete && i.naturalWidth > 0)"
+    wait("document.querySelectorAll('.card').length > 0", 120)
+    window.evaluate_js(eager)
+    wait(drawn)
+    found["cards"] = window.evaluate_js("document.querySelectorAll('.card').length")
+    found["groups"], notes, seen = [], [], 0
+    for n in range(found["cards"]):  # each opened in turn, as a list and then as a grid
+        if n == 2:
+            window.evaluate_js("document.querySelector('[data-view=list]').click()")
+            found["list"] = window.evaluate_js("document.getElementById('list').className")
+            shot("2-list")
+            window.evaluate_js("document.querySelector('[data-view=grid]').click()")
+        window.evaluate_js(f"document.querySelectorAll('.cover')[{n}].click()")
+        window.evaluate_js(eager)
+        wait("document.querySelectorAll('.group').length === 1 && " + drawn)
+        one = json.loads(window.evaluate_js("JSON.stringify([document.querySelector('.group .free').textContent, [...document.querySelectorAll('.group .name')].map((n) => n.title), [...document.querySelectorAll('.group .what')].map((n) => n.textContent)])"))
+        found["groups"].append([one[0], *one[1]])
+        notes += one[2]
+        seen += len(one[1])
+    found["previews"], found["notes"] = seen, "; ".join(notes)
     found["marked_first"] = window.evaluate_js("document.getElementById('tray-text').textContent")
-    found["notes"] = window.evaluate_js("[...document.querySelectorAll('.shot .what')].map((n) => n.textContent).join('; ')")
     shot("2-results")
-    window.evaluate_js("document.getElementById('mark-extras').click(); document.querySelector('.shot .acts button').click()")
+    window.evaluate_js("document.getElementById('mark-extras').click(); document.querySelectorAll('.cover')[0].click(); document.querySelector('.shot .acts button').click()")
     wait("document.getElementById('va').naturalWidth > 0 && document.getElementById('vb').naturalWidth > 0")
     window.evaluate_js("document.getElementById('v-diff').click()")
     found["difference"] = wait("document.getElementById('v-words').textContent.endsWith('.') && document.getElementById('v-words').textContent")
@@ -151,7 +166,7 @@ def self_test(folder: Path, out: Path) -> None:
         r: dict[str, Any] = {"passed": False}
         try:
             steps(window, lib, out, r)
-            r["passed"] = r["left"] == KEPT and r["in_bin"] == 4 and len(r["groups"]) == 4 and r["previews"] == 9 and "Cropped from the first photo" in r["notes"] and r["theme"] in ("light", "dark") and r["asks_first"]
+            r["passed"] = r["left"] == KEPT and r["in_bin"] == 4 and len(r["groups"]) == r["cards"] == 4 and r["list"] == "list" and r["previews"] == 9 and "Cropped from the first photo" in r["notes"] and r["theme"] in ("light", "dark") and r["asks_first"]
         except BaseException as exc:
             r["error"] = repr(exc)
             r["seen"] = window.evaluate_js("JSON.stringify([document.body.innerText.slice(0, 600), [...document.querySelectorAll('img')].map((i) => [i.src.split('/').slice(-2).join('/'), i.complete, i.naturalWidth])])")

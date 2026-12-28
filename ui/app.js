@@ -16,7 +16,7 @@ async function job(id, onProgress) {
   }
 }
 let mac = false, usual = [], folders = [], groups = [], whole = [], scanNo = 0;
-let mode = 'similar', showing = 'all', visible = [], drawn = 0;
+let mode = 'similar', showing = 'all', view = 'grid', opened = null, visible = [], drawn = 0;
 const out = new Set();              // ids marked for removal
 const byId = new Map();
 
@@ -132,7 +132,7 @@ $('again').onclick = () => { say(); show('start'); };
 const extras = (g) => { const best = g.files.find((f) => !f.note) || g.files[0]; return g.files.filter((f) => f !== best && !f.note); };
 const hasExtras = (g) => extras(g).some((f) => !out.has(f.id));
 function openResults(r) {
-  groups = r.groups; whole = r.folders; scanNo++; out.clear(); index(); showing = 'all';
+  groups = r.groups; whole = r.folders; scanNo++; out.clear(); index(); showing = 'all'; opened = null;
   // Byte-for-byte copies are safe to mark straight away. Look-alikes wait for a person to look.
   for (const g of groups) { const seen = new Set(); for (const f of g.files) seen.has(f.variant) ? out.add(f.id) : seen.add(f.variant); }
   checked = `${many(r.totals.photos, 'photo')} and ${many(r.totals.videos, 'video')} checked`;
@@ -150,11 +150,12 @@ function notices(s) {
 }
 const FITS = { all: () => true, folders: () => false, photo: (g) => g.kind === 'photo', video: (g) => g.kind === 'video', changed: (g) => g.files.some((f) => f.note) };
 function refresh() {
-  visible = groups.filter(FITS[showing]); drawn = 0; $('list').replaceChildren();
+  visible = groups.filter(FITS[showing]); drawn = 0; $('list').replaceChildren(); $('list').className = view; pressed('views', 'view', view);
+  if (!visible.includes(opened)) opened = null;
   const spare = groups.flatMap(extras), changed = groups.reduce((n, g) => n + g.files.filter((f) => f.note).length, 0);
   $('sum').textContent = spare.length ? `${many(spare.length, 'extra copy', 'extra copies')}, ${size(spare.reduce((n, f) => n + f.size, 0))}` : groups.length ? 'No plain copies left' : 'No duplicates';
-  $('sum-sub').textContent = checked + (changed ? `, ${many(changed, 'changed version')} found` : '') + (groups.length ? '. Click a picture to mark it.' : '.');
-  $('filters').hidden = !groups.length; pressed('filters', 'show', showing);
+  $('sum-sub').textContent = checked + (changed ? `, ${many(changed, 'changed version')} found` : '') + (groups.length ? '. Click one to see its copies.' : '.');
+  $('filters').hidden = $('views').hidden = !groups.length; pressed('filters', 'show', showing);
   $('filters').querySelector('[data-show=folders]').hidden = !whole.length; $('filters').querySelector('[data-show=changed]').hidden = !changed;
   drawWhole();
   if (!visible.length && showing !== 'folders') $('list').append(el('p', 'empty soft', groups.length ? 'Nothing here.' : 'Every file in those folders is one of a kind.'));
@@ -181,7 +182,7 @@ function drawWhole() {
   }));
 }
 $('only-ok').onclick = () => $('only').close();
-function drawMore() { const next = visible.slice(drawn, drawn + 30); drawn += next.length; $('list').append(...next.map(drawGroup)); }
+function drawMore() { const next = visible.slice(drawn, drawn + 60); drawn += next.length; $('list').append(...next.flatMap((g) => (g === opened ? [drawCard(g), drawGroup(g)] : [drawCard(g)]))); }
 new IntersectionObserver((e) => { if (e[0].isIntersecting && !$('results').hidden && drawn < visible.length) drawMore(); }, { rootMargin: '1200px' }).observe($('more'));
 
 const pixels = (f) => f.w * f.h;
@@ -193,6 +194,39 @@ function nameLine(n) {   // keep the end of long names visible, since that is wh
   return p;
 }
 const act = (text, fn) => { const b = el('button', 'link', text); b.onclick = fn; return b; };
+const picture = (f) => { const i = el('img'); i.loading = 'lazy'; i.alt = ''; i.src = `small/${f.id}?v=${scanNo}`; i.onerror = () => i.replaceWith('No preview'); return i; };
+const best = (g) => g.files.find((f) => !f.note) || g.files[0];
+// What a group's other files are, in a few words: "3 copies", "2 copies, 1 changed".
+function others(g) {
+  const plain = extras(g).length, changed = g.files.length - 1 - plain;
+  return [plain && many(plain, 'copy', 'copies'), changed && `${num(changed)} changed`].filter(Boolean).join(', ');
+}
+// One tile (or one row, in a list) for each group: its best file. Clicking it opens the rest underneath.
+function drawCard(g) {
+  const f = best(g), c = el('div', 'card'), b = el('button', 'cover'); c.dataset.c = g.id;
+  const pic = el('span', 'thumb'); pic.append(picture(f)); if (f.kind === 'video' && f.dur) pic.append(el('span', 'len', clock(f.dur)));
+  b.append(pic, nameLine(f.name), el('span', 'line count', others(g)), el('span', 'line place', placeOf(f.dir)), el('span', 'line frees')); b.title = f.path;
+  b.onclick = () => openGroup(opened === g ? null : g);
+  c.append(b); paintCard(g, c); return c;
+}
+function paintCard(g, c = document.querySelector(`[data-c="${g.id}"]`)) {
+  if (!c) return;
+  const marked = g.files.filter((f) => out.has(f.id)), b = c.querySelector('.cover');
+  c.classList.toggle('open', opened === g); b.setAttribute('aria-expanded', opened === g);
+  c.querySelector('.frees').textContent = marked.length ? `${num(marked.length)} marked, ${size(marked.reduce((n, f) => n + f.size, 0))}` : '';
+  b.setAttribute('aria-label', `${best(g).name}, ${others(g)}${marked.length ? `, ${num(marked.length)} marked` : ''}`);
+}
+function openGroup(g) {
+  const was = opened; opened = g;
+  if (was) { document.querySelector(`[data-g="${was.id}"]`)?.remove(); paintCard(was); }
+  if (!g) return;
+  const c = document.querySelector(`[data-c="${g.id}"]`); if (!c) return;
+  const s = drawGroup(g); c.after(s); paintCard(g, c);
+  s.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && opened && !document.querySelector('dialog[open]')) { const g = opened; openGroup(null); document.querySelector(`[data-c="${g.id}"] .cover`)?.focus(); } });
+$('views').onclick = (e) => { const v = e.target.closest('button')?.dataset.view; if (v && v !== view) { view = v; ask('set_view', v); refresh(); } };
+
 function drawGroup(g) {
   const s = el('section', 'group'), h = el('header'); s.dataset.g = g.id;
   h.append(el('p', 'free'), el('p', 'caution'));
@@ -201,13 +235,12 @@ function drawGroup(g) {
   const strip = el('div', 'strip');
   g.files.forEach((f, i) => {
     const d = el('div', 'shot'); d.dataset.f = f.id;
-    const b = el('button', 'frame'), img = el('img'); img.loading = 'lazy'; img.alt = ''; img.src = `small/${f.id}?v=${scanNo}`; img.onerror = () => img.replaceWith('No preview');
-    b.append(img); if (f.kind === 'video' && f.dur) b.append(el('span', 'len', clock(f.dur)));
+    const b = el('button', 'frame'); b.append(picture(f)); if (f.kind === 'video' && f.dur) b.append(el('span', 'len', clock(f.dur)));
     b.insertAdjacentHTML('beforeend', '<svg aria-hidden="true"><use href="#cross"/></svg>'); b.onclick = () => toggle(f);
     const where = el('p', 'line', placeOf(f.dir)); where.title = f.dir;
     const size = el('p', 'line', facts(f)); size.title = dated(f);
     d.append(b, nameLine(f.name), where, size);
-    if (f.note) d.append(el('p', 'line what', f.note)); else if (f.from) d.append(el('p', 'line', f.from));
+    if (f === best(g)) d.append(el('p', 'line what', 'Best copy')); else if (f.note) d.append(el('p', 'line what', f.note)); else if (f.from) d.append(el('p', 'line', f.from));
     const acts = el('div', 'acts'); acts.append(act('Compare', () => openViewer(g, i || 1)), act(mac ? 'Show in Finder' : 'Show in folder', () => ask('reveal', f.id)));
     d.append(acts); strip.append(d);
   });
@@ -231,6 +264,7 @@ const losesQuality = (g) => {
   return (g.files.some((f) => !f.note) && !kept.some((f) => !f.note)) || Math.max(...kept.map(pixels)) < 0.98 * Math.max(...honest(g).filter((f) => f.kind === kept[0].kind).map(pixels));
 };
 function paint(g, s = document.querySelector(`[data-g="${g.id}"]`)) {
+  paintCard(g);
   if (!s) return;
   for (const f of g.files) {
     const d = s.querySelector(`[data-f="${f.id}"]`), o = out.has(f.id); d.classList.toggle('out', o);
@@ -327,4 +361,4 @@ $('update').onclick = () => ask('use_update');
 updates();
 
 setMode(mode);
-ask('start_info').then((s) => { mac = s.platform === 'darwin'; usual = s.usual; folders = s.folders; setMode(s.mode in MODES ? s.mode : 'similar'); drawFolders(); });
+ask('start_info').then((s) => { mac = s.platform === 'darwin'; usual = s.usual; folders = s.folders; setMode(s.mode in MODES ? s.mode : 'similar'); view = s.view; drawFolders(); });
