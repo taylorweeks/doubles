@@ -124,4 +124,5 @@ def uninstall(data: Path) -> None:
         shutil.rmtree(data, ignore_errors=True)
     there = _belongs()
     if _here() == there:  # a program can't delete itself while it runs
-        subprocess.Popen(["cmd", "/c", f'ping -n 4 127.0.0.1 >nul & rmdir /s /q "{there.parent}"'], cwd=os.environ["SystemRoot"], **updates.NO_WINDOW)
+        again = f'ping -n 4 127.0.0.1 >nul & rmdir /s /q "{there.parent}"'
+        subprocess.Popen(f"cmd /c {again} & {again} & {again}", cwd=os.environ["SystemRoot"], **updates.NO_WINDOW)
