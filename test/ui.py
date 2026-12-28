@@ -28,7 +28,8 @@ with sync_playwright() as p:
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
     page.goto(address)
     page.evaluate_js = page.evaluate  # type: ignore[attr-defined]
-    r = selftest.steps(page, lib, folder / "report.json")
+    r: dict = {}
+    selftest.steps(page, lib, folder / "report.json", r)
     print(json.dumps(r, indent=1, ensure_ascii=False), "\npage errors:", errors)
     # nobody without the secret gets in
     bad = page.request.get(address.rsplit("/", 2)[0] + "/wrong/index.html").status

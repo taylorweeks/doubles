@@ -17,6 +17,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 import media  # noqa: F401  (teaches Pillow to write HEIC)
+import trash
 
 MARK = f"doublestest{os.getpid()}"  # in the removed files' names, so they're recognised in the Trash
 
@@ -70,11 +71,13 @@ def in_bin(lib: Path) -> int:
             except OSError:
                 pass
         return n
-    return sum(MARK in n for n in os.listdir(Path.home() / (".Trash" if sys.platform == "darwin" else ".local/share/Trash/files")))
+    if sys.platform == "darwin":  # (an app may not list the Trash, but it's told where each file went)
+        return sum(MARK in p and "/.Trash" in p for p in trash.went)
+    return sum(MARK in n for n in os.listdir(Path.home() / ".local/share/Trash/files"))
 
 
-def steps(window: Any, lib: Path, out: Path) -> dict[str, Any]:
-    found: dict[str, Any] = {}
+def steps(window: Any, lib: Path, out: Path, found: dict[str, Any]) -> None:
+    """Fills in `found` as it goes, so a step that fails doesn't hide the ones before it."""
 
     def wait(script: str, seconds: float = 60) -> Any:
         end = time.time() + seconds
@@ -103,6 +106,7 @@ def steps(window: Any, lib: Path, out: Path) -> dict[str, Any]:
     shot("1-start")
     window.evaluate_js("document.getElementById('scan').click()")
     wait("document.querySelectorAll('.group').length > 0", 120)
+    window.evaluate_js("document.querySelectorAll('.frame img').forEach((i) => { i.loading = 'eager'; })")  # (Safari's waits for a scroll)
     wait("[...document.querySelectorAll('.frame img')].every((i) => i.complete && i.naturalWidth > 0)")
     found["previews"] = window.evaluate_js("document.querySelectorAll('.frame img').length")
     found["groups"] = json.loads(window.evaluate_js("JSON.stringify([...document.querySelectorAll('.group')].map((g) => [g.querySelector('.free').textContent, ...[...g.querySelectorAll('.name')].map((n) => n.title)]))"))
@@ -127,7 +131,6 @@ def steps(window: Any, lib: Path, out: Path) -> dict[str, Any]:
     shot("5-done")
     found["left"] = sorted(p.name for p in lib.rglob("*.*"))
     found["in_bin"] = in_bin(lib)
-    return found
 
 
 KEPT = ["IMG_1.jpg", "IMG_2.heic", "IMG_3 cropped.jpg", "IMG_3.jpg", "clip.mp4", "other.mp4"]
@@ -147,10 +150,11 @@ def self_test(folder: Path, out: Path) -> None:
     def work(window: Any) -> None:
         r: dict[str, Any] = {"passed": False}
         try:
-            r |= steps(window, lib, out)
+            steps(window, lib, out, r)
             r["passed"] = r["left"] == KEPT and r["in_bin"] == 4 and len(r["groups"]) == 4 and r["previews"] == 9 and "Cropped from the first photo" in r["notes"] and r["theme"] in ("light", "dark") and r["asks_first"]
         except BaseException as exc:
             r["error"] = repr(exc)
+            r["seen"] = window.evaluate_js("JSON.stringify([document.body.innerText.slice(0, 600), [...document.querySelectorAll('img')].map((i) => [i.src.split('/').slice(-2).join('/'), i.complete, i.naturalWidth])])")
         out.write_text(json.dumps(r, indent=1, ensure_ascii=False), "utf-8")
         os._exit(0 if r["passed"] else 1)
 

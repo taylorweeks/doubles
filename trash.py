@@ -8,6 +8,8 @@ import sys
 
 BIN = "Trash" if sys.platform == "darwin" else "Recycle Bin"
 
+went: list[str] = []  # where a Mac put each one
+
 
 class NotMoved(Exception):
     """Why a file was left where it is."""
@@ -58,6 +60,7 @@ if sys.platform == "win32":
 def _mac(path: str) -> None:
     from Foundation import NSURL, NSFileManager  # pyright: ignore
 
-    ok, _, error = NSFileManager.defaultManager().trashItemAtURL_resultingItemURL_error_(NSURL.fileURLWithPath_(path), None, None)
+    ok, where, error = NSFileManager.defaultManager().trashItemAtURL_resultingItemURL_error_(NSURL.fileURLWithPath_(path), None, None)
     if not ok:
         raise NotMoved(str(error.localizedDescription()) if error else "macOS couldn’t move it to the Trash.")
+    went.append(str(where.path()) if where else "")
