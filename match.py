@@ -29,13 +29,45 @@ def shrink(a: Any, n: int) -> Any:
     return a if f == 1 else a.reshape(n, f, n, f, *a.shape[2:]).mean(axis=(1, 3), dtype=np.float32)
 
 
-def signature(rgb: Any) -> dict[str, Any]:
-    """A photo's 64-bit fingerprint (from the broad shapes in it), how much detail it has, and its colours."""
-    g = shrink(gray(rgb), 32)
+def fingerprint(g: Any) -> int:
+    """64 bits from the broad shapes in a grey 32x32 picture."""
     waves = (_COS @ g @ _COS.T).ravel()
     bits = waves > np.median(waves[1:])
     bits[0] = False
-    return {"ph": int(np.packbits(bits).view(">u8")[0]), "sd": float(g.std()), "c8": shrink(rgb, 8).round().astype(np.uint8)}
+    return int(np.packbits(bits).view(">u8")[0])
+
+
+def signature(rgb: Any) -> dict[str, Any]:
+    """A photo's fingerprint, how much detail it has, and its colours."""
+    g = shrink(gray(rgb), 32)
+    return {"ph": fingerprint(g), "sd": float(g.std()), "c8": shrink(rgb, 8).round().astype(np.uint8)}
+
+
+# The eight ways a picture can be turned and mirrored: (quarter turns, mirrored, what to call it)
+TURNS = [(0, False, ""), (1, False, "Turned on its side"), (2, False, "Upside down"), (3, False, "Turned on its side"),
+         (0, True, "Mirrored"), (1, True, "Mirrored and turned"), (2, True, "Mirrored and upside down"), (3, True, "Mirrored and turned")]  # fmt: skip
+
+
+def turned(a: Any, way: int) -> Any:
+    quarter, mirrored, _ = TURNS[way]
+    a = np.rot90(a, quarter)
+    return a[:, ::-1] if mirrored else a
+
+
+def all_ways(rgb: Any) -> list[int]:
+    """The fingerprints a picture has turned and mirrored each way, the way it is first."""
+    g = shrink(gray(rgb), 32)
+    return [fingerprint(turned(g, w)) for w in range(len(TURNS))]
+
+
+def other_shot(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Whether a camera wrote down that these are two presses of the shutter, moments apart."""
+    if not (a.get("shot") and b.get("shot")):
+        return False
+    apart = abs(a["shot"] - b["shot"])
+    if apart == 0:
+        return bool(a.get("sub") and b.get("sub") and a["sub"] != b["sub"])
+    return apart < 1800  # (further apart is a clock set differently, or changed later: it says nothing)
 
 
 def difference(a: Any, b: Any) -> tuple[float, float]:
@@ -95,7 +127,8 @@ COPYISH = re.compile(r"( |_|-)?(\(\d+\)|copy|copie|kopie|copia|edited|duplicate)
 
 
 def pixels(f: File) -> int:
-    return f.info.get("w", 0) * f.info.get("h", 0)
+    """How much picture there really is: an enlarged copy counts as what it was made from."""
+    return f.info.get("real") or f.info.get("w", 0) * f.info.get("h", 0)
 
 
 def rank(f: File) -> tuple[Any, ...]:
@@ -106,6 +139,7 @@ def rank(f: File) -> tuple[Any, ...]:
     video = f.kind == "video"
     return (
         -round(math.log(px) / 0.04) if px else 1,
+        bool(i.get("real")),
         -(2 * bool(i.get("camera")) + bool(i.get("camera") and i.get("heic"))),
         not i.get("audio") if video else False,
         -f.size * (WORTH.get(i.get("codec", ""), 0.6) if video else 1),

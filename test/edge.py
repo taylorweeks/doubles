@@ -32,8 +32,8 @@ def put(*parts: str) -> Path:
     return p
 
 
-def scan(memory: Memory, similar: bool = True, cancelled: threading.Event | None = None, roots: list[str] | None = None) -> dict:
-    return Scan(memory, lambda **_: None, cancelled or threading.Event()).run(roots or [str(lib), str(lib / "Trip")], similar)
+def scan(memory: Memory, mode: str = "similar", cancelled: threading.Event | None = None, roots: list[str] | None = None) -> dict:
+    return Scan(memory, lambda **_: None, cancelled or threading.Event()).run(roots or [str(lib), str(lib / "Trip")], mode)
 
 
 good = {put("Trip", "IMG_1.jpg"), put("Backup", "IMG_1 (1).jpg"), put("Backup", "Ünïcode 日本 #1 & 50%.JPG"), put("Raw", "IMG_1.cr2")}
@@ -56,7 +56,7 @@ memory = Memory(None)
 r = scan(memory)
 assert len(r["groups"]) == 1 and {f["path"].replace("zz_hard", "IMG_1") for f in r["groups"][0]["files"]} == {str(p) for p in good}, r["groups"]
 assert r["groups"][0]["match"] == "exact" and len(r["skipped"]["libraries"]) == 1 and r["skipped"]["unreadable"] == 2, r["skipped"]
-assert scan(Memory(None), similar=False)["groups"][0]["files"][0]["w"] == 1600
+assert scan(Memory(None), mode="exact")["groups"][0]["files"][0]["w"] == 1600
 print("only the right files are offered: ok")
 
 # removing: never the last copy, never a changed file, never without a Trash
@@ -72,7 +72,7 @@ def finish(job: int) -> dict:
 
 gone: list[str] = []
 trash.move = lambda path: (gone.append(path), os.remove(path))[0]  # type: ignore[assignment]
-found = finish(a.scan([str(lib)], True))["groups"][0]["files"]
+found = finish(a.scan([str(lib)], "similar"))["groups"][0]["files"]
 everything = finish(a.remove([f["id"] for f in found]))
 assert not everything["moved"] and not gone, "removed every copy"
 keep, changed, other = found[0], found[1], found[2]
@@ -102,7 +102,7 @@ rng, items = np.random.default_rng(0), []
 for i in range(60_000):
     it = Item(files.File(f"p{i}", f"n{i}", "", "jpg", "photo", i, 0, i))
     it.info = {"w": 4032 if i % 3 else 3024, "h": 3024 if i % 3 else 4032, "pages": 1}
-    it.sig = {"ph": int(rng.integers(0, 2**64, dtype=np.uint64)), "sd": 40.0, "c8": np.zeros((8, 8, 3), np.uint8)}
+    it.sig = {"ph": int(rng.integers(0, 2**64, dtype=np.uint64)), "ways": [int(x) for x in rng.integers(0, 2**64, 8, dtype=np.uint64)], "sd": 40.0, "c8": np.zeros((8, 8, 3), np.uint8)}
     items.append(it)
 t = time.time()
 Scan(memory, lambda **_: None, threading.Event()).cluster(items)

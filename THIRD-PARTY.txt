@@ -3,6 +3,7 @@ Doubles includes these open-source projects:
 FFmpeg, through PyAV   https://ffmpeg.org, https://github.com/PyAV-Org/PyAV   LGPL / GPL, and BSD
 libheif, libde265 and x265, through pillow-heif   https://github.com/bigcat88/pillow_heif   LGPL / GPL, and BSD
 Pillow                 https://python-pillow.org                      MIT-CMU
+OpenCV                 https://opencv.org                             Apache 2.0
 NumPy                  https://numpy.org                              BSD
 pywebview              https://pywebview.flowrl.com                   BSD
 Python                 https://python.org                             PSF

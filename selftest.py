@@ -52,7 +52,9 @@ def make(lib: Path) -> None:
     exif[271] = "Apple"  # (a camera's own photo is kept over a converted copy)
     b.save(lib / "IMG_2.heic", quality=80, exif=exif)
     b.save(lib / f"IMG_2 {MARK}.png")
-    scene(3).save(lib / "IMG_3.jpg")
+    c = scene(3)
+    c.save(lib / "IMG_3.jpg", quality=92)
+    c.crop((200, 150, 1300, 1000)).save(lib / "IMG_3 cropped.jpg", quality=85)
     film(lib / "clip.mp4", 5, (1280, 720), 30, 6_000_000)
     film(lib / f"clip {MARK}.mov", 5, (640, 360), 24, 1_500_000)
     film(lib / "other.mp4", 6, (640, 360), 30, 1_500_000)
@@ -105,6 +107,7 @@ def steps(window: Any, lib: Path, out: Path) -> dict[str, Any]:
     found["previews"] = window.evaluate_js("document.querySelectorAll('.frame img').length")
     found["groups"] = json.loads(window.evaluate_js("JSON.stringify([...document.querySelectorAll('.group')].map((g) => [g.querySelector('h2').textContent, ...[...g.querySelectorAll('.name')].map((n) => n.title)]))"))
     found["marked_first"] = window.evaluate_js("document.getElementById('tray-text').textContent")
+    found["notes"] = window.evaluate_js("[...document.querySelectorAll('.shot .note')].map((n) => n.textContent).join('; ')")
     shot("2-results")
     window.evaluate_js("document.getElementById('mark-extras').click(); document.querySelector('.acts button:nth-child(2)').click()")
     wait("document.getElementById('va').naturalWidth > 0 && document.getElementById('vb').naturalWidth > 0")
@@ -123,7 +126,7 @@ def steps(window: Any, lib: Path, out: Path) -> dict[str, Any]:
     return found
 
 
-KEPT = ["IMG_1.jpg", "IMG_2.heic", "IMG_3.jpg", "clip.mp4", "other.mp4"]
+KEPT = ["IMG_1.jpg", "IMG_2.heic", "IMG_3 cropped.jpg", "IMG_3.jpg", "clip.mp4", "other.mp4"]
 
 
 def self_test(folder: Path, out: Path) -> None:
@@ -134,14 +137,14 @@ def self_test(folder: Path, out: Path) -> None:
     os.environ["DOUBLES_DATA"] = str(folder / "data")
     make(lib)
     app = App()
-    app.settings.write_text(json.dumps({"folders": [str(lib)]}), "utf-8")
+    app.settings.write_text(json.dumps({"folders": [str(lib)], "mode": "deep"}), "utf-8")
     _, address = serve(app)
 
     def work(window: Any) -> None:
         r: dict[str, Any] = {"passed": False}
         try:
             r |= steps(window, lib, out)
-            r["passed"] = r["left"] == KEPT and r["in_bin"] == 4 and len(r["groups"]) == 3 and r["previews"] == 7 and r["asks_first"]
+            r["passed"] = r["left"] == KEPT and r["in_bin"] == 4 and len(r["groups"]) == 4 and r["previews"] == 9 and "Cropped from the first photo" in r["notes"] and r["asks_first"]
         except BaseException as exc:
             r["error"] = repr(exc)
         out.write_text(json.dumps(r, indent=1, ensure_ascii=False), "utf-8")

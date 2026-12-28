@@ -19,7 +19,7 @@ if len(sys.argv) <= 2:
 from app import App, serve  # noqa: E402
 
 app = App()
-app.settings.write_text(json.dumps({"folders": [str(lib)]}))
+app.settings.write_text(json.dumps({"folders": [str(lib)], "mode": "deep"}))
 _, address = serve(app)
 with sync_playwright() as p:
     page = p.chromium.launch().new_page(viewport={"width": 1240, "height": 840})
@@ -29,7 +29,6 @@ with sync_playwright() as p:
     page.goto(address)
     page.evaluate_js = page.evaluate  # type: ignore[attr-defined]
     r = selftest.steps(page, lib, folder / "report.json")
-    page.screenshot(path=str(folder / "end.png"))
     print(json.dumps(r, indent=1, ensure_ascii=False), "\npage errors:", errors)
     # nobody without the secret gets in
     bad = page.request.get(address.rsplit("/", 2)[0] + "/wrong/index.html").status

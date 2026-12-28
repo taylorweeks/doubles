@@ -29,8 +29,9 @@
     </div>
     <fieldset class="choice">
       <legend>What counts as a duplicate?</legend>
-      <label><input type="radio" name="mode" value="similar" checked><span><b>Exact copies and look-alikes</b><small>Also finds copies that were resized, compressed or saved in another format</small></span></label>
       <label><input type="radio" name="mode" value="exact"><span><b>Exact copies only</b><small>Identical files, whatever they’re called. Faster.</small></span></label>
+      <label><input type="radio" name="mode" value="similar" checked><span><b>Exact copies and look-alikes</b><small>Also finds copies that were resized, compressed, turned, mirrored or saved in another format</small></span></label>
+      <label><input type="radio" name="mode" value="deep"><span><b>Deep search</b><small>Also finds crops, edits, screenshots, clips from longer videos and stills from videos. Much slower the first time, most of all with many videos.</small></span></label>
     </fieldset>
     <div class="go"><button id="scan" class="btn primary big" disabled>Find duplicates</button><p id="start-note" class="note" role="status">Nothing is removed until you’ve looked at it and said so.</p></div>
   </div>
@@ -51,7 +52,7 @@
     <button id="again" class="btn">Check other folders</button>
     <div class="filters" id="filters">
       <div class="seg" role="group" aria-label="File type"><button data-kind="all">All</button><button data-kind="photo">Photos</button><button data-kind="video">Videos</button></div>
-      <div class="seg" role="group" aria-label="Match type"><button data-match="all">All matches</button><button data-match="exact">Exact</button><button data-match="similar">Look-alikes</button></div>
+      <div class="seg" role="group" aria-label="Match type"><button data-match="all">All matches</button><button data-match="exact">Exact</button><button data-match="similar">Look-alikes</button><button data-match="related">Changed</button></div>
       <button id="mark-extras" class="btn"></button>
       <button id="clear" class="btn">Unmark all</button>
     </div>

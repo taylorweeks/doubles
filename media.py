@@ -23,7 +23,7 @@ av.logging.set_level(av.logging.PANIC)
 Pixels = np.ndarray[Any, np.dtype[np.uint8]]
 SRGB = ImageCms.createProfile("sRGB")
 FRAME = 64
-MAKE, ORIENTATION, WHEN, EXIF, TAKEN = 271, 274, 306, 0x8769, 36867
+MAKE, ORIENTATION, WHEN, EXIF, TAKEN, TAKEN_SUB = 271, 274, 306, 0x8769, 36867, 37521
 
 
 def to_srgb(img: Image.Image, icc: bytes | None) -> Image.Image:
@@ -52,29 +52,74 @@ def flat(img: Image.Image) -> Image.Image:
     return img.convert("RGB")
 
 
-def read_photo(path: str) -> tuple[dict[str, Any], Pixels]:
-    """What's known about a photo, and all of it squashed to 128x128 (64x64 for tiny ones; never enlarged)."""
+def _when(text: Any, form: str) -> int:
+    try:
+        return max(0, calendar.timegm(time.strptime(str(text)[:19], form)))
+    except ValueError:
+        return 0
+
+
+def _square(small: Image.Image, icc: bytes | None, orientation: int) -> Pixels:
+    return np.asarray(ImageOps.exif_transpose(_with(to_srgb(small, icc), orientation)).convert("RGB"))
+
+
+def read_photo(path: str, closer: int = 0) -> tuple[dict[str, Any], Pixels, Any, Pixels | None]:
+    """What's known about a photo, and all of it squashed to 128x128 (64x64 for tiny ones; never enlarged). With
+    `closer`, also: the photo in grey, that long at most, and the small preview hidden in the file, if it has one."""
     with Image.open(path) as img:
         exif = img.getexif()
-        turned = exif.get(ORIENTATION, 1)
+        orientation = exif.get(ORIENTATION, 1)
         w, h = img.size
-        if turned in (5, 6, 7, 8):
+        if orientation in (5, 6, 7, 8):
             w, h = h, w
-        taken = str(exif.get_ifd(EXIF).get(TAKEN) or exif.get(WHEN) or "")
-        try:
-            when = calendar.timegm(time.strptime(taken[:19], "%Y:%m:%d %H:%M:%S"))
-        except ValueError:
-            when = 0
+        more = exif.get_ifd(EXIF)
+        form = "%Y:%m:%d %H:%M:%S"
+        shot = _when(more.get(TAKEN, ""), form)
+        camera = bool(exif.get(MAKE))
         info = {"w": w, "h": h, "pages": 1 if img.format in ("TIFF", "HEIF", "MPO") else getattr(img, "n_frames", 1),
-                "camera": bool(exif.get(MAKE)), "heic": img.format == "HEIF", "taken": when}  # fmt: skip
+                "camera": camera, "heic": img.format == "HEIF", "taken": shot or _when(exif.get(WHEN, ""), form),
+                "shot": shot if camera else 0, "sub": str(more.get(TAKEN_SUB, "")).strip()}  # fmt: skip
         icc = img.info.get("icc_profile")
         side = 128 if min(w, h) >= 128 else 64
+        raw = img.info.get("exif", b"")
         if img.format in ("JPEG", "MPO"):
-            img.draft("RGB", (side * 6, side * 6))  # opens big JPEGs at a fraction of their size: much faster
-        small = flat(img).resize((side, side), Image.Resampling.BOX)
-        small = to_srgb(small, icc)
-        small = ImageOps.exif_transpose(_with(small, turned))
-        return info, np.asarray(small.convert("RGB"))
+            need = max(side * 6, closer)
+            img.draft("RGB", (need, need))  # opens big JPEGs at a fraction of their size: much faster
+        whole = flat(img)
+        rgb = _square(whole.resize((side, side), Image.Resampling.BOX), icc, orientation)
+        if not closer:
+            return info, rgb, None, None
+        whole.thumbnail((closer, closer), Image.Resampling.BOX, reducing_gap=None)
+        near = np.asarray(ImageOps.exif_transpose(_with(whole.convert("L"), orientation)))
+        return info, rgb, near, _hidden(raw, w / h, orientation, icc)
+
+
+def _hidden(exif: bytes, shape: float, orientation: int, icc: bytes | None) -> Pixels | None:
+    """The preview a camera tucks into a photo, as a square. Some editors leave the one of the photo before it was
+    edited. None if there is none, or it's too small to tell anything by."""
+    start = exif.find(b"\xff\xd8\xff")
+    if start < 0:
+        return None
+    try:
+        with Image.open(io.BytesIO(exif[start:])) as t:
+            t = flat(t)
+            if min(t.size) < 90:
+                return None
+            a = np.asarray(t.convert("L")).astype(int)
+            rows, cols = np.flatnonzero(a.max(axis=1) > 24), np.flatnonzero(a.max(axis=0) > 24)  # (black bars around it)
+            if len(rows) < 80 or len(cols) < 80:
+                return None
+            t = t.crop((int(cols[0]), int(rows[0]), int(cols[-1]) + 1, int(rows[-1]) + 1))
+            return _square(t.resize((64, 64), Image.Resampling.BOX), icc, orientation)
+    except (OSError, ValueError, SyntaxError):
+        return None
+
+
+def whole_gray(path: str) -> Pixels:
+    """All of a photo at its full size, in grey."""
+    with Image.open(path) as img:
+        turn = img.getexif().get(ORIENTATION, 1)
+        return np.asarray(ImageOps.exif_transpose(_with(flat(img).convert("L"), turn)))
 
 
 def _with(img: Image.Image, orientation: int) -> Image.Image:
@@ -129,13 +174,9 @@ def video_info(path: str) -> dict[str, Any]:
         w, h = first.width, first.height
         if round(first.rotation / 90) % 2:
             w, h = h, w
-        made = str(box.metadata.get("creation_time", ""))
-        try:
-            when = calendar.timegm(time.strptime(made[:19], "%Y-%m-%dT%H:%M:%S"))
-        except ValueError:
-            when = 0
+        when = _when(box.metadata.get("creation_time", ""), "%Y-%m-%dT%H:%M:%S")
         return {"w": w, "h": h, "dur": dur, "fps": float(s.average_rate or 0) or 30.0, "codec": s.codec_context.name,
-                "audio": len(box.streams.audio) > 0, "taken": max(0, when)}  # fmt: skip
+                "audio": len(box.streams.audio) > 0, "taken": when}  # fmt: skip
 
 
 def _small(frame: Any) -> Pixels:
@@ -161,6 +202,20 @@ def frames_around(path: str, t: float, span: float, stop: Callable[[], None]) ->
             if at > t + span or len(out) >= 60:
                 break
             out.append(_small(frame))
+    return out
+
+
+def gray_frames(path: str, t: float, span: float, side: int, stop: Callable[[], None], most: int = 12) -> list[tuple[float, Any]]:
+    """The frames shown within `span` of time t, in grey, at most `side` long."""
+    out: list[tuple[float, Any]] = []
+    with av.open(path) as box:
+        for frame, at in _frames(box, _video(box), max(0.0, t - span), stop):
+            if out and (at > t + span or len(out) >= most):
+                break
+            f = min(1.0, side / max(frame.width, frame.height))
+            g = frame.reformat(width=max(2, round(frame.width * f)), height=max(2, round(frame.height * f)), format="gray", interpolation="AREA").to_ndarray()
+            turn = round(frame.rotation / 90) % 4
+            out.append((at, np.ascontiguousarray(np.rot90(g, turn))))
     return out
 
 
@@ -190,6 +245,3 @@ def preview(path: str, kind: str, dur: float, side: int) -> bytes:
     out = io.BytesIO()
     img.convert("RGB").save(out, "JPEG", quality=84)
     return out.getvalue()
-
-
-__all__ = ["frame_times", "frames_around", "preview", "read_photo", "video_frames", "video_info"]

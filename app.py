@@ -60,7 +60,7 @@ class App:
             saved = {}
         home = Path.home()
         usual = [("Pictures", "Pictures"), ("Movies", "Movies") if sys.platform == "darwin" else ("Videos", "Videos"), ("Downloads", "Downloads"), ("Desktop", "Desktop")]
-        return {"platform": sys.platform, "folders": self.check_folders(saved.get("folders", [])), "similar": saved.get("similar", True),
+        return {"platform": sys.platform, "folders": self.check_folders(saved.get("folders", [])), "mode": saved.get("mode", "similar"),
                 "usual": [{"label": label, "path": str(home / name)} for label, name in usual if (home / name).is_dir()]}  # fmt: skip
 
     def check_folders(self, names: list[str]) -> list[str]:
@@ -99,17 +99,19 @@ class App:
             return {"done": True, "result": None, "error": None}
         return dict(now) if now["done"] else {"done": False, "progress": now["progress"]}
 
-    def scan(self, folders: list[str], similar: bool) -> int:
+    def scan(self, folders: list[str], mode: str) -> int:
         roots = self.check_folders(folders)
         if not roots:
             raise ValueError("Those folders can’t be found any more.")
-        self.settings.write_text(json.dumps({"folders": roots, "similar": bool(similar)}), "utf-8")
+        if mode not in ("exact", "similar", "deep"):
+            raise ValueError("Unknown kind of scan")
+        self.settings.write_text(json.dumps({"folders": roots, "mode": mode}), "utf-8")
         self.cancelled = cancelled = threading.Event()
 
         def work() -> dict[str, Any]:
             memory = Memory(self.folder / "fingerprints.db")
             with awake():
-                r = Scan(memory, lambda **p: self.job.update(progress=p), cancelled).run(roots, bool(similar))
+                r = Scan(memory, lambda **p: self.job.update(progress=p), cancelled).run(roots, mode)
             self.groups = {g["id"]: g for g in r["groups"]}
             self.files = {f["id"]: f | {"group": g["id"]} for g in r["groups"] for f in g["files"]}
             return r

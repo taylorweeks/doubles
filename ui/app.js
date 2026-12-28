@@ -80,6 +80,12 @@ const PHASES = {
   photos: ['Studying your photos', (p) => `${num(p.done)} of ${many(p.total, 'photo')}`],
   videos: ['Reading your videos', (p) => `${num(p.done)} of ${many(p.total, 'video')}`],
   frames: ['Looking inside videos of the same length', (p) => `${num(p.done)} of ${many(p.total, 'video')}`],
+  closer: ['Looking closer at the matches', (p) => `${num(p.done)} of ${num(p.total)}`],
+  parts: ['Looking for crops and edits', (p) => `${num(p.done)} of ${num(p.total)} possible matches checked`],
+  sound: ['Listening to your videos', (p) => `${num(p.done)} of ${many(p.total, 'video')}`],
+  rhythm: ['Watching your videos', (p) => `${num(p.done)} of ${many(p.total, 'video')}`],
+  clips: ['Looking for clips from longer videos', (p) => `${num(p.done)} of ${num(p.total)} possible matches checked`],
+  stills: ['Looking for photos taken from videos', (p) => `${num(p.done)} of ${many(p.total, 'photo')}`],
   comparing: ['Matching look-alikes', (p) => `${num(p.done)} of ${num(p.total)} compared`],
 };
 let phase = null, since = 0;
@@ -97,7 +103,7 @@ const progress = (p) => {
 $('scan').onclick = async () => {
   phase = null; $('cancel').disabled = false; show('working');
   try {
-    const r = await job(await ask('scan', folders, document.querySelector('[name=mode]:checked').value === 'similar'), progress);
+    const r = await job(await ask('scan', folders, document.querySelector('[name=mode]:checked').value), progress);
     if (!r) { say('Scan cancelled. Files already checked will go faster next time.'); return show('start'); }
     openResults(r);
   } catch (e) { say(e.message, true); show('start'); }
@@ -122,12 +128,14 @@ function notices(r) {
   $('notices').replaceChildren(...list.map((t) => el('p', 'notice', t)));
   $('notices').dataset.checked = `${many(r.totals.photos, 'photo')} and ${many(r.totals.videos, 'video')}`;
 }
+// A crop, a clip or an edit isn't a spare copy: it's shown, but only ever marked by hand. `extras` are the plain ones.
+const extras = (g) => { const best = g.files.find((f) => !f.note) || g.files[0]; return g.files.filter((f) => f !== best && !f.note); };
 const inView = (g) => (kind === 'all' || g.kind === kind) && (match === 'all' || g.match === match);
 function refresh() {
   visible = groups.filter(inView); drawn = 0; $('list').replaceChildren();
-  const extra = groups.reduce((n, g) => n + g.files.length - 1, 0), bytes = groups.reduce((n, g) => n + g.files.slice(1).reduce((s, f) => s + f.size, 0), 0);
-  $('sum').textContent = groups.length ? `${many(extra, 'extra copy', 'extra copies')} taking up ${size(bytes)}` : 'No duplicates found';
-  $('sum-sub').textContent = `Checked ${$('notices').dataset.checked}.` + (groups.length ? ' Click a picture to mark it for removal or keep it.' : '');
+  const spare = groups.flatMap(extras), extra = spare.length, bytes = spare.reduce((n, f) => n + f.size, 0), changed = groups.reduce((n, g) => n + g.files.filter((f) => f.note).length, 0);
+  $('sum').textContent = extra ? `${many(extra, 'extra copy', 'extra copies')} taking up ${size(bytes)}` : groups.length ? 'No plain copies left' : 'No duplicates found';
+  $('sum-sub').textContent = `Checked ${$('notices').dataset.checked}.` + (changed ? ` ${many(changed, 'changed version')} found too, for you to decide on.` : '') + (groups.length ? ' Click a picture to mark it for removal or keep it.' : '');
   $('filters').hidden = $('tray').hidden = !groups.length;
   for (const b of $('filters').querySelectorAll('[data-kind]')) b.setAttribute('aria-pressed', b.dataset.kind === kind);
   for (const b of $('filters').querySelectorAll('[data-match]')) b.setAttribute('aria-pressed', b.dataset.match === match);
@@ -161,9 +169,10 @@ function nameLine(n) {   // keep the end of long names visible, since that is wh
 }
 function drawGroup(g) {
   const s = el('section', 'group'), h = el('header'); s.dataset.g = g.id;
-  h.append(el('h2', '', g.match === 'exact' ? `${g.files.length} exact copies` : `${g.files.length} look-alikes`), el('p', 'free'), el('p', 'caution'));
+  h.append(el('h2', '', g.match === 'exact' ? `${g.files.length} exact copies` : g.match === 'similar' ? `${g.files.length} look-alikes` : `${g.files.length} versions`), el('p', 'free'), el('p', 'caution'));
   const mark = el('button', 'btn', 'Keep only the best'), keep = el('button', 'btn', 'Keep all');
-  mark.onclick = () => { g.files.forEach((f, i) => (i ? out.add(f.id) : out.delete(f.id))); paint(g); tally(); };
+  mark.onclick = () => { g.files.forEach((f) => out.delete(f.id)); extras(g).forEach((f) => out.add(f.id)); paint(g); tally(); };
+  mark.hidden = !extras(g).length;
   keep.onclick = () => { g.files.forEach((f) => out.delete(f.id)); paint(g); tally(); };
   h.append(mark, keep);
   const strip = el('div', 'strip');
@@ -177,7 +186,7 @@ function drawGroup(g) {
     const where = el('p', 'where', placeOf(f.dir)); where.title = f.dir;
     const acts = el('div', 'acts'), st = el('button', 'state'), cmp = el('button', '', 'Compare'), loc = el('button', '', `Show in ${finder()}`);
     st.onclick = () => toggle(f); cmp.onclick = () => openViewer(g, i || 1); loc.onclick = () => ask('reveal', f.id);
-    acts.append(st, cmp, loc); d.append(b, nameLine(f.name), where, facts(f, g), acts); strip.append(d);
+    acts.append(st, cmp, loc); d.append(b, nameLine(f.name), where, facts(f, g)); if (f.note) d.append(el('p', 'note', f.note)); d.append(acts); strip.append(d);
   });
   s.append(h, strip); paint(g, s); return s;
 }
@@ -191,7 +200,13 @@ function toggle(f) {
   }
   paint(f.group); tally();
 }
-const losesQuality = (g) => { const kept = g.files.filter((f) => !out.has(f.id)); return kept.length < g.files.length && Math.max(...kept.map(pixels)) < 0.98 * Math.max(...g.files.map(pixels)); };
+// Only a smaller copy, or only a part or a changed version, is left of something better.
+const honest = (g) => g.files.filter((f) => !f.note.startsWith('Enlarged'));
+const losesQuality = (g) => {
+  const kept = g.files.filter((f) => !out.has(f.id)), whole = g.files.filter((f) => !f.note);
+  if (kept.length === g.files.length) return false;
+  return (whole.length > 0 && !kept.some((f) => !f.note)) || Math.max(...kept.map(pixels)) < 0.98 * Math.max(...honest(g).filter((f) => f.kind === kept[0].kind).map(pixels));
+};
 function paint(g, s = document.querySelector(`[data-g="${g.id}"]`)) {
   if (!s) return;
   for (const f of g.files) {
@@ -201,9 +216,9 @@ function paint(g, s = document.querySelector(`[data-g="${g.id}"]`)) {
   }
   const free = g.files.filter((f) => out.has(f.id)).reduce((n, f) => n + f.size, 0);
   s.querySelector('.free').textContent = free ? `Frees ${size(free)}` : 'Keeping all';
-  s.querySelector('.caution').textContent = losesQuality(g) ? 'You’re keeping a smaller version' : '';
+  s.querySelector('.caution').textContent = losesQuality(g) ? g.match === 'related' && !g.files.some((f) => !f.note && !out.has(f.id)) ? 'You’re keeping only a changed version' : 'You’re keeping a smaller version' : '';
 }
-const hasExtras = (g) => g.files.filter((f) => !out.has(f.id)).length > 1;
+const hasExtras = (g) => extras(g).some((f) => !out.has(f.id));
 function tally() {
   const list = [...out].map((id) => byId.get(id)), bytes = list.reduce((n, f) => n + f.size, 0);
   $('tray-text').textContent = list.length ? `${many(list.length, 'file')} marked, ${size(bytes)}` : 'Nothing marked for removal';
@@ -211,7 +226,7 @@ function tally() {
   const loose = visible.filter(hasExtras).length;
   $('mark-extras').hidden = !loose; $('mark-extras').textContent = `Keep only the best in ${loose === 1 ? 'the last group' : `${num(loose)} more groups`}`;
 }
-$('mark-extras').onclick = () => { for (const g of visible) if (hasExtras(g)) { g.files.forEach((f, i) => (i ? out.add(f.id) : out.delete(f.id))); paint(g); } tally(); };
+$('mark-extras').onclick = () => { for (const g of visible) if (hasExtras(g)) { out.delete((g.files.find((f) => !f.note) || g.files[0]).id); extras(g).forEach((f) => out.add(f.id)); paint(g); } tally(); };
 $('clear').onclick = () => { out.clear(); for (const g of visible) paint(g); tally(); };
 $('filters').addEventListener('click', (e) => { const d = e.target.dataset; if (d.kind) kind = d.kind; else if (d.match) match = d.match; else return; refresh(); });
 
@@ -222,10 +237,10 @@ function side(img, cap, f, title) {
   img.src = `large/${f.id}?v=${scanNo}`; img.alt = f.name; cap.replaceChildren();
   const b = el('button', 'btn', out.has(f.id) ? 'Keep this copy' : 'Mark for removal'); b.onclick = () => { toggle(f); drawViewer(); };
   const o = el('button', 'btn', f.kind === 'video' ? 'Play in your video app' : 'Open'); o.onclick = () => ask('open', f.id);
-  cap.append(el('b', '', `${title}: ${f.name}`), facts(f, vg), el('p', '', f.dir), b, ' ', o);
+  cap.append(el('b', '', `${title}: ${f.name}`), facts(f, vg), el('p', '', f.note ? `${f.note}. ${f.dir}` : f.dir), b, ' ', o);
 }
 function drawViewer() {
-  side($('va'), $('ca'), vg.files[0], 'Best copy'); side($('vb'), $('cb'), vg.files[vi], vg.files[vi].variant === vg.files[0].variant ? 'Exact copy' : 'Look-alike');
+  side($('va'), $('ca'), vg.files[0], 'Best copy'); side($('vb'), $('cb'), vg.files[vi], vg.files[vi].variant === vg.files[0].variant ? 'Exact copy' : vg.files[vi].note ? 'Changed version' : 'Look-alike');
   for (const [i, f] of [vg.files[0], vg.files[vi]].entries()) document.querySelectorAll('.view-panes figure')[i].classList.toggle('out', out.has(f.id));
   $('v-pos').textContent = `${vi} of ${vg.files.length - 1}`; $('v-prev').disabled = vi <= 1; $('v-next').disabled = vi >= vg.files.length - 1;
 }
@@ -245,7 +260,7 @@ $('remove').onclick = () => {
   const list = [...out].map((id) => byId.get(id)), bytes = list.reduce((n, f) => n + f.size, 0), worse = groups.filter(losesQuality).length;
   $('confirm-title').textContent = `Move ${many(list.length, 'file')} to the ${bin()}?`;
   $('confirm-text').textContent = `This frees ${size(bytes)} once the ${bin()} is emptied. At least one copy from every group stays where it is, and you can restore anything from the ${bin()} until then.`;
-  $('confirm-warn').hidden = !worse; $('confirm-warn').textContent = worse ? `In ${many(worse, 'group')}, you’re keeping a smaller version and removing a larger one.` : '';
+  $('confirm-warn').hidden = !worse; $('confirm-warn').textContent = worse ? `In ${many(worse, 'group')}, you’re removing the best version and keeping a smaller or changed one.` : '';
   $('confirm-yes').textContent = `Move to ${bin()}`; $('confirm-yes').disabled = $('confirm-no').disabled = false; $('confirm').showModal();
 };
 $('confirm-no').onclick = () => $('confirm').close();
@@ -269,6 +284,6 @@ $('done-ok').onclick = () => $('done').close();
 
 ask('start_info').then((s) => {
   mac = s.platform === 'darwin'; usual = s.usual; folders = s.folders;
-  if (!s.similar) document.querySelector('[value=exact]').checked = true;
+  document.querySelector(`[name=mode][value=${s.mode}]`).checked = true;
   drawFolders();
 });

@@ -8,6 +8,8 @@ mac = sys.platform == "darwin"
 
 a = Analysis(["window.py"], datas=[("ui", "ui"), ("THIRD-PARTY.txt", ".")], hiddenimports=["selftest"],
              excludes=["tkinter", "unittest", "pydoc", "numpy.f2py", "numpy.testing", "PIL.ImageTk", "PIL.ImageQt"])
+# OpenCV's own video reader isn't used (PyAV is), and it's big
+a.binaries = [b for b in a.binaries if "opencv_videoio_ffmpeg" not in b[0]]
 pyz = PYZ(a.pure)
 if mac:
     exe = EXE(pyz, a.scripts, exclude_binaries=True, name="Doubles", console=False, icon="Doubles.icns")

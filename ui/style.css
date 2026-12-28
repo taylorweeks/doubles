@@ -49,10 +49,10 @@ ul { list-style: none; }
 .choice { margin: 28px 0; }
 .choice legend { font-weight: 600; margin-bottom: 9px; }
 .choice label { display: flex; gap: 11px; padding: 7px 0; }
-.choice input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--blue); }
+.choice input { flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--blue); }
 .choice b { display: block; font-weight: 560; } .choice small { font-size: 14px; color: var(--soft); }
 .go { display: flex; align-items: center; gap: 18px; }
-.note { color: var(--soft); } .note.bad { color: var(--pencil); font-weight: 560; }
+#start-note { color: var(--soft); } #start-note.bad { color: var(--pencil); font-weight: 560; }
 
 /* Working */
 .bar { height: 10px; background: var(--well); border-radius: 5px; overflow: hidden; margin: 24px 0 12px; }
@@ -95,6 +95,7 @@ ul { list-style: none; }
 .shot .where, .shot .facts { font-size: 13.5px; font-stretch: 86%; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shot .facts b { color: var(--ink); font-weight: 600; }
 .out .name { color: var(--soft); text-decoration: line-through; text-decoration-color: var(--pencil); text-decoration-thickness: 2px; }
+.shot .note { font-size: 13.5px; font-weight: 560; color: var(--blue); margin-top: 3px; line-height: 1.3; }
 .shot .acts { display: flex; margin: 5px 0 0 -6px; white-space: nowrap; }
 .shot .acts button { font: inherit; font-size: 13.5px; font-stretch: 90%; border: 0; background: none; color: var(--blue); padding: 3px 6px; border-radius: 4px; }
 .shot .acts button:hover { background: var(--wash); }

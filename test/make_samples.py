@@ -5,7 +5,6 @@ import os
 import random
 import sys
 
-import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 import pillow_heif, piexif, skimage, sklearn
 pillow_heif.register_heif_opener()

@@ -1,0 +1,279 @@
+"""Deep search: files that hold part of another, or a changed version of it. Each find is a link from one group of copies
+to another, with what it is in words. None of them is a plain duplicate, so none is ever marked by itself."""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+import match
+import media
+import sound
+import stars
+
+if TYPE_CHECKING:
+    from scanner import Item, Scan
+
+PART, EDIT = (3.5, 9.0), (2.5, 4.5)  # (whole, worst tiles) for a part of a photo, and for all of it changed
+FRAME = (4.5, 13.0)  # a video's frames are squeezed harder
+STILL = (3.5, 9.0)
+
+
+@dataclass
+class Link:
+    child: int  # which group of copies
+    parent: int
+    note: str
+    sure: float
+
+
+def clock(s: float) -> str:
+    m, s = divmod(round(max(0.0, s)), 60)
+    h, m = divmod(m, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+class Deep:
+    def __init__(self, scan: Scan, groups: list[list[Item]]) -> None:
+        self.scan, self.groups = scan, groups
+        self.links: list[Link] = []
+        self.lock = threading.Lock()
+        self.lately: OrderedDict[int, Any] = OrderedDict()
+
+    def run(self) -> list[Link]:
+        lead = [(n, g[0]) for n, g in enumerate(self.groups)]
+        photos = [(n, it) for n, it in lead if it.kind == "photo" and it.stars is not None]
+        videos = [(n, it) for n, it in lead if it.kind == "video" and it.info]
+        self.parts(photos)
+        self.hidden(photos)
+        if videos:
+            self.clips(videos)
+            self.stills(photos, videos)
+        return self.links
+
+    def add(self, child: int, parent: int, note: str, sure: float) -> None:
+        with self.lock:
+            self.links.append(Link(child, parent, note, sure))
+
+    def near(self, it: Item) -> Any:
+        """A photo in grey, big enough to lay another over it. The last few are kept."""
+        with self.lock:
+            if id(it) in self.lately:
+                self.lately.move_to_end(id(it))
+                return self.lately[id(it)]
+        got = media.read_photo(it.rep.path, stars.SIDE)[2]
+        with self.lock:
+            self.lately[id(it)] = got
+            while len(self.lately) > 200:
+                self.lately.popitem(last=False)
+        return got
+
+    # ---- crops, tilts, screenshots, collages and filters ----
+    def parts(self, photos: list[tuple[int, Item]]) -> None:
+        self.scan.report("parts", 0)
+        pairs = stars.candidates([it.stars for _, it in photos])
+
+        def compare(a: Item, b: Item) -> Any:
+            """[whether b is the one that belongs to a, what it is, how sure], or nothing."""
+            size, swapped = stars.fitted, False
+            p = stars.place(a.stars, b.stars, size(a.info), size(b.info))
+            if p is None:
+                return ""
+            if p.inside < 0.95 or p.covers > p.inside:  # b doesn't lie within a: perhaps a within b
+                a, b, swapped = b, a, True
+                p = stars.place(a.stars, b.stars, size(a.info), size(b.info))
+                if p is None or p.inside < 0.95:
+                    return ""
+            how_far = stars.laid_over(self.near(a), self.near(b), p)
+            if p.covers >= 0.9:  # the same view: a changed copy, or another shot that happens to line up
+                if not match.within(how_far, EDIT) or not self.scan.one_shot(a, b):
+                    return ""
+                return [(match.rank(a.rep) < match.rank(b.rep)) != swapped, "Edited version", p.points]
+            if not match.within(how_far, PART):
+                return ""
+            # Which came first? The one with more real detail where they overlap.
+            finer = p.scale * (a.info["w"] / size(a.info)[0]) / (b.info["w"] / size(b.info)[0])
+            if finer >= 0.75:
+                return [not swapped, "Cropped from the first photo" if abs(p.turn) < 1 else "Cropped and tilted", p.points]
+            return [swapped, "Contains the first photo (a screenshot or collage)", p.points]
+
+        def look(pair: tuple[int, int]) -> None:
+            (na, a), (nb, b) = photos[pair[0]], photos[pair[1]]
+            if match.other_shot(a.info, b.info) or a.info["pages"] != b.info["pages"]:
+                return
+            if said := self.scan.pair("part", a, b, lambda: compare(a, b)):
+                self.add(*((nb, na) if said[0] else (na, nb)), said[1], said[2])
+
+        self.scan.each("parts", pairs, look, max(2, self.scan.cpus))
+
+    # ---- the preview hidden inside an edited photo ----
+    def hidden(self, photos: list[tuple[int, Item]]) -> None:
+        prints = np.array([it.sig["ph"] for _, it in photos], np.uint64)
+        for n, it in photos:
+            self.scan.stop()
+            if not it.hidden:
+                continue
+            rgb = np.frombuffer(it.hidden, np.uint8).reshape(64, 64, 3)
+            sig, g = match.signature(rgb), match.gray(rgb)
+            if sig["sd"] < match.MIN_DETAIL or match.within(match.difference(g, match.shrink(self.scan.detail(it), 64)), (8.0, 22.0)):
+                continue  # (nothing to see, or simply this photo itself)
+            found = []
+            for k in np.flatnonzero(np.bitwise_count(prints ^ np.uint64(sig["ph"])) <= match.HASH):
+                other = photos[k]
+                if other[0] == n or match.other_shot(it.info, other[1].info) or match.chroma(sig["c8"], other[1].sig["c8"]) > match.CHROMA:
+                    continue
+                d = match.difference(g, match.shrink(self.scan.detail(other[1]), 64))
+                if match.within(d, (6.0, 14.0)):
+                    found.append((d[0], other[0]))
+            if found:
+                self.add(n, min(found)[1], "Edited from the first photo", 50.0)
+
+    # ---- clips from longer videos ----
+    def clips(self, videos: list[tuple[int, Item]]) -> None:
+        marks: dict[int, Any] = {}
+        looks: dict[int, Any] = {}
+        memory, stop = self.scan.memory, self.scan.stop
+
+        def hear(v: tuple[int, Item]) -> None:
+            if v[1].info["audio"]:
+                if known := memory.get(v[1].rep, "sound"):
+                    marks[v[0]] = np.frombuffer(known[1], np.uint32).reshape(-1, 2)
+                else:
+                    marks[v[0]] = sound.listen(v[1].rep.path, stop)
+                    memory.put(v[1].rep, "sound", None, marks[v[0]].tobytes())
+
+        def see(v: tuple[int, Item]) -> None:
+            if known := memory.get(v[1].rep, "looks"):
+                beats, prints = known[0]
+                d = known[1]
+                looks[v[0]] = (np.frombuffer(d[: beats * 12], np.float32).reshape(-1, 3), np.frombuffer(d[beats * 12 : beats * 12 + prints * 8], np.uint64),
+                               np.frombuffer(d[beats * 12 + prints * 8 :], np.float32))  # fmt: skip
+            else:
+                got = looks[v[0]] = sound.watch(v[1].rep.path, v[1].info["dur"], stop)
+                memory.put(v[1].rep, "looks", [len(got[0]), len(got[1])], b"".join(x.tobytes() for x in got))
+
+        self.scan.each("sound", videos, hear, max(2, self.scan.cpus), hide=True)
+        self.scan.each("rhythm", videos, see, max(1, self.scan.cpus // 2), hide=True)
+        self.looks = looks
+        at = {n: it for n, it in videos}
+        order = [n for n, _ in videos]
+        maybe: dict[tuple[int, int], list[float]] = {}
+        for i, j, shift, _ in sound.shared_sound([marks.get(n, np.zeros((0, 2), np.uint32)) for n in order]):
+            maybe.setdefault((order[i], order[j]), []).append(shift)
+        quiet = {n for n in order if len(marks.get(n, ())) < 12}
+        for i, a in enumerate(order):
+            stop()
+            for b in order[i + 1 :]:
+                if (a not in quiet and b not in quiet) or a not in looks or b not in looks:
+                    continue
+                longer, shorter = (a, b) if at[a].info["dur"] >= at[b].info["dur"] else (b, a)
+                flip = -1 if longer != a else 1
+                s = sound.shared_frames(looks[longer][1:], looks[shorter][1:])
+                for t in ([] if s is None else [s]) + sound.same_rhythm(looks[longer][0], looks[shorter][0]):
+                    maybe.setdefault((a, b), []).append(flip * t)
+
+        def check(pair: tuple[int, int]) -> None:
+            a, b = pair
+            for shift in maybe[pair]:
+                (pa, pb), s = ((a, b), shift) if at[a].info["dur"] >= at[b].info["dur"] else ((b, a), -shift)
+                long, short = at[pa].info["dur"], at[pb].info["dur"]
+                if s < -1 or s + short > long + 1:
+                    continue  # they only overlap: neither is part of the other
+                if not (seen := self.scan.pair(f"clip {s:.1f}", at[pa], at[pb], lambda pa=pa, pb=pb, s=s: self.same_picture(at[pa], at[pb], s))):
+                    continue
+                cropped = seen < 0.88
+                if match.same_length(long, short):
+                    self.add(pb, pa, "The same video, cropped" if cropped else "The same video, edited", 100.0)
+                else:
+                    self.add(pb, pa, f"{clock(s)} to {clock(s + short)} of the longer video{', cropped' if cropped else ''}", 100.0 + short)
+                return
+
+        self.scan.each("clips", list(maybe), check, max(1, self.scan.cpus // 2))
+
+    def same_picture(self, a: Item, b: Item, shift: float) -> float | None:
+        """Whether b's picture is a's from `shift` seconds in (a shared song isn't enough), and how much of it b shows."""
+        stop, dur = self.scan.stop, b.info["dur"]
+        good, telling, covers = 0, 0, []
+        for part in (0.15, 0.35, 0.5, 0.65, 0.85):
+            t = dur * part
+            mine = media.gray_frames(b.rep.path, t, 0.0, stars.SIDE, stop, 1)[0]
+            sb = stars.find(mine[1])
+            if len(sb.look) < 12:
+                continue
+            telling += 1
+            best = None
+            for _, g in media.gray_frames(a.rep.path, mine[0] + shift, 0.14, stars.SIDE, stop):
+                p = stars.place(stars.find(g), sb, g.shape[::-1], mine[1].shape[::-1])
+                if p and p.inside > 0.93 and match.within(stars.laid_over(g, mine[1], p), FRAME):
+                    best = p
+                    break
+            if best:
+                good += 1
+                covers.append(best.covers)
+            if telling - good >= 3:
+                return None
+        return float(np.median(covers)) if good >= 2 and good >= 0.6 * telling else None
+
+    # ---- photos that are really a moment of a video ----
+    def stills(self, photos: list[tuple[int, Item]], videos: list[tuple[int, Item]]) -> None:
+        shown = [(n, it) for n, it in videos if n in self.looks and len(self.looks[n][1])]
+        # a camera's own photo is never one, even beside its Live Photo video
+        pics = [(n, it) for n, it in photos if not it.info["camera"] and it.sig["sd"] >= match.MIN_DETAIL]
+        if not shown or not pics:
+            return
+        prints = np.concatenate([self.looks[n][1] for n, _ in shown])
+        times = np.concatenate([self.looks[n][2] for n, _ in shown])
+        whose = np.repeat(np.arange(len(shown)), [len(self.looks[n][1]) for n, _ in shown])
+
+        def look(pic: tuple[int, Item]) -> None:
+            n, it = pic
+            apart = np.bitwise_count(prints ^ np.uint64(it.sig["ph"]))
+            tried: set[int] = set()
+            for k in np.argsort(apart, kind="stable")[:40]:
+                v = int(whose[k])
+                if apart[k] > 12 or len(tried) >= 4:
+                    return
+                if v in tried:
+                    continue
+                tried.add(v)
+                vn, video = shown[v]
+                shape = it.info["w"] / it.info["h"] * video.info["h"] / video.info["w"]
+                if not 0.97 < shape < 1.03:
+                    continue
+                if at := self.scan.pair("still", it, video, lambda k=k, video=video: self.moment(it, video, float(times[k]))):
+                    self.add(n, vn, f"A still from the video, at {clock(at)}", 80.0)
+                    return
+
+        self.scan.each("stills", pics, look, max(1, self.scan.cpus // 2))
+
+
+    def moment(self, it: Item, video: Item, about: float) -> float | None:
+        """When a video shows just this photo, near a given time."""
+        reach = 0.7 if video.info["dur"] > sound.LONG else 0.35
+        mine, best = self.near(it), None
+        for t, g in media.gray_frames(video.rep.path, about, reach, stars.SIDE, self.scan.stop, 50):
+            d = stars.laid_over(g, mine, stars.whole(g.shape, mine.shape))
+            if match.within(d, STILL) and (best is None or d[1] < best[0]):
+                best = (d[1], max(t, 0.001))
+        return best[1] if best else None
+
+
+def settle(links: list[Link]) -> dict[int, tuple[int, str]]:
+    """For each group that belongs to another: which, and why. A crop of a crop is said to be from the first photo if it
+    fits there too; otherwise the surest link wins. None goes in circles."""
+    parent: dict[int, tuple[int, str]] = {}
+    children = {x.child for x in links}
+    for x in sorted(links, key=lambda x: (x.parent in children, -x.sure)):
+        top = x.parent
+        while top in parent:
+            top = parent[top][0]
+        if x.child in parent or top == x.child:
+            continue
+        parent[x.child] = (x.parent, x.note)
+    return parent
+
+

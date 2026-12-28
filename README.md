@@ -18,8 +18,19 @@ to look. Nothing moves until you confirm. Files then go to the Recycle Bin or Tr
 always stays.
 
 **What it leaves alone.** Apple Photos and other photo libraries (removing files inside one can damage it), files stored
-only in iCloud or OneDrive, and drives without a Recycle Bin. Cropped, edited or rotated-and-saved-again photos aren't
-matched. Camera RAW files are matched only when they're identical.
+only in iCloud or OneDrive, and drives without a Recycle Bin. Camera RAW files are matched only when they're identical.
+
+**Deep search** also finds files that hold part of another, or a changed version of it. It says what each one is, and never
+marks them by itself:
+
+- **Star maps** match a photo's most distinctive points, so crops, tilts, filters, screenshots and collages are found.
+- **Hidden previews** left inside edited photos lead back to the original.
+- **Sound**, matched as Shazam does, finds a clip in a longer video and says where. The picture has to agree.
+- **Rhythm** (how the picture brightens, darkens and cuts) does the same for silent videos.
+- **Stills** saved from a video are matched to their moment in it.
+
+Every scan also tries each photo turned and mirrored, tells a copy from a second shot of the same scene by its **grain**, and
+notices when a "bigger" copy was only **enlarged** from a small one.
 
 **Private.** Your photos never leave your computer, and Doubles itself contacts nothing on the internet. Its window is drawn by
 the web view your computer already has: Edge's on Windows, Safari's on a Mac.
@@ -27,7 +38,7 @@ the web view your computer already has: Edge's on Windows, Safari's on a Mac.
 ## The code
 
 `window.py` is the window, `app.py` what the app does, `scanner.py` a scan (`files.py` lists and hashes, `media.py` reads
-photos and videos, `match.py` compares them), `trash.py` the Recycle Bin, and `ui/` the screens. To run it:
+photos and videos, `match.py` compares them, `deep.py`, `stars.py`, `grain.py` and `sound.py` do the deep search), `trash.py` the Recycle Bin, and `ui/` the screens. To run it:
 `pip install -r requirements.txt`, then `python window.py`.
 
 Each push to `main` builds both apps on real Windows and Mac machines, checks the matching, opens the built app, clicks

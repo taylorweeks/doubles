@@ -40,6 +40,8 @@ jobs:
           python test/make_samples.py "$RUNNER_TEMP/photos"
           python test/make_videos.py "$RUNNER_TEMP/videos"
           python test/accuracy.py "$RUNNER_TEMP/photos" "$RUNNER_TEMP/videos"
+          python test/make_deep.py "$RUNNER_TEMP/deep"
+          python test/deep.py "$RUNNER_TEMP/deep"
       - run: pyinstaller --noconfirm Doubles.spec
       - name: Make the disk image
         if: matrix.name == 'mac'
@@ -55,7 +57,7 @@ jobs:
       - name: Use the built app (Windows)
         if: matrix.name == 'windows'
         shell: pwsh
-        timeout-minutes: 6
+        timeout-minutes: 8
         run: |
           New-Item -ItemType Directory report | Out-Null
           $p = Start-Process dist\Doubles.exe -ArgumentList "--self-test", "$env:RUNNER_TEMP\selftest", "$PWD\report\report.json" -Wait -PassThru
@@ -63,7 +65,7 @@ jobs:
           exit $p.ExitCode
       - name: Use the built app, from the disk image (Mac)
         if: matrix.name == 'mac'
-        timeout-minutes: 6
+        timeout-minutes: 8
         run: |
           mkdir report
           hdiutil attach Doubles.dmg -mountpoint /tmp/doubles-image -nobrowse

@@ -11,12 +11,12 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from scanner import Memory, Scan  # noqa: E402
 
 
-def check(folder: str) -> bool:
+def check(folder: str, mode: str = "similar") -> bool:
     memory, t = Memory(None), time.time()
-    r = Scan(memory, lambda **_: None, threading.Event()).run([folder], True)
+    r = Scan(memory, lambda **_: None, threading.Event()).run([folder], mode)
     took = time.time() - t
     t = time.time()
-    Scan(memory, lambda **_: None, threading.Event()).run([folder], True)
+    Scan(memory, lambda **_: None, threading.Event()).run([folder], mode)
     again = time.time() - t
     truth = {n: n.split("__")[0] for _, _, fs in os.walk(folder) for n in fs if "__" in n}
     group = {f["name"]: g["id"] for g in r["groups"] for f in g["files"]}
