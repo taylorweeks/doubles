@@ -4,3 +4,4 @@ pillow-heif==1.9.0
 av==19.1.0
 numpy==2.5.3
 opencv-python-headless==5.0.0.93
+certifi==2026.11.20

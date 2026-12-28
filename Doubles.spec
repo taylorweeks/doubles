@@ -6,7 +6,12 @@ VERSION = os.environ.get("DOUBLES_VERSION", "0.0.0")
 WHY = "Doubles looks for duplicate photos and videos in the folders you choose."
 mac = sys.platform == "darwin"
 
-a = Analysis(["window.py"], datas=[("ui", "ui"), ("THIRD-PARTY.txt", ".")], hiddenimports=["selftest"],
+with open("version.txt", "w") as f:
+    f.write(VERSION)
+data = [("ui", "ui"), ("THIRD-PARTY.txt", "."), ("version.txt", ".")]
+if os.path.exists("MicrosoftEdgeWebview2Setup.exe"):  # for the few PCs without the web view (window.py)
+    data.append(("MicrosoftEdgeWebview2Setup.exe", "."))
+a = Analysis(["window.py"], datas=data, hiddenimports=["selftest"],
              excludes=["tkinter", "unittest", "pydoc", "numpy.f2py", "numpy.testing", "PIL.ImageTk", "PIL.ImageQt"])
 # OpenCV's own video reader isn't used (PyAV is), and it's big
 a.binaries = [b for b in a.binaries if "opencv_videoio_ffmpeg" not in b[0]]

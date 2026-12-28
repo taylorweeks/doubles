@@ -155,3 +155,49 @@ def self_test(folder: Path, out: Path) -> None:
         os._exit(0 if r["passed"] else 1)
 
     open_window(app, address, work, quiet=True)
+
+
+def update_test(files: Path, out: Path) -> None:
+    """A real update of the built app that's running: from a folder served on this computer, as if it were GitHub, holding
+    the download and an update.json. Broken downloads must be refused, and what's in place left alone."""
+    import functools
+    import http.server
+    import threading
+
+    import updates
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+        def translate_path(self, path: str) -> str:
+            return super().translate_path(path.removeprefix("/download"))
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(files)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    r: dict[str, Any] = {"passed": False, "place": str(updates.place()), "version": updates.version()}
+    page = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        told = json.loads((files / updates.MANIFEST).read_text("utf-8"))
+        it, mine = updates.place(), updates.version
+        assert it
+        updates.version = lambda: "0.0.1"  # (as if this were an old one)
+        about = told["files"][updates.FILE]
+        for wrong in ({"sha256": "0" * 64}, {"size": about["size"] - 1}):
+            (files / updates.MANIFEST).write_text(json.dumps({**told, "files": {updates.FILE: about | wrong}}), "utf-8")
+            u = updates.Updater(files / "work", page)
+            try:
+                u.look()
+                raise SystemExit("took a broken download")
+            except ValueError:
+                assert not u.state and not u.finish()
+        (files / updates.MANIFEST).write_text(json.dumps(told), "utf-8")
+        u = updates.Updater(files / "work", page)
+        u.look()
+        updates.version = mine
+        r |= {"state": u.state, "newer": u.newer, "swapped": u.finish(), "opens": updates.hello(it)}
+        r["passed"] = r["state"] == "ready" and r["swapped"] and r["opens"] == told["version"]
+    except BaseException as exc:
+        r["error"] = repr(exc)
+    out.write_text(json.dumps(r, indent=1), "utf-8")
+    os._exit(0 if r["passed"] else 1)

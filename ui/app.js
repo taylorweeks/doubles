@@ -317,5 +317,14 @@ $('confirm-yes').onclick = async () => {
 };
 $('done-ok').onclick = () => $('done').close();
 
+// ---- updates ----
+async function updates() {
+  const u = await ask('update').catch(() => null);
+  if (u && u.state) { $('update').hidden = false; $('update').textContent = u.state === 'ready' ? `Version ${u.newer} is ready. Restart to use it` : `Version ${u.newer} is out. Download it`; }
+  setTimeout(updates, u && u.state === 'ready' ? 3600e3 : 20e3);
+}
+$('update').onclick = () => ask('use_update');
+updates();
+
 setMode(mode);
 ask('start_info').then((s) => { mac = s.platform === 'darwin'; usual = s.usual; folders = s.folders; setMode(s.mode in MODES ? s.mode : 'similar'); drawFolders(); });

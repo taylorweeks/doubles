@@ -38,14 +38,18 @@ removing has. That last one adds it to the photo you keep, whose unchanged file 
 Every scan also tries each photo turned and mirrored, tells a copy from a second shot of the same scene by its **grain**, and
 notices when a "bigger" copy was only **enlarged** from a small one.
 
-**Private.** Your photos never leave your computer, and Doubles itself contacts nothing on the internet. Its window is drawn by
-the web view your computer already has: Edge's on Windows, Safari's on a Mac.
+**Nothing else to install.** Everything Doubles needs is in the one download. Its window is drawn by the web view your
+computer already has: Edge's on Windows, Safari's on a Mac.
+
+**Updates.** Doubles checks this page for a newer version while it's open, and puts it in place when you close it.
+
+**Private.** Your photos never leave your computer. Looking for updates is the only thing Doubles goes online for.
 
 ## The code
 
 `window.py` is the window, `app.py` what the app does, `scanner.py` a scan (`files.py` lists and hashes, `media.py` reads
 photos and videos, `match.py` compares them, `deep.py`, `stars.py`, `grain.py` and `sound.py` do the deep search), `folders.py`,
-`differ.py`, `details.py` and `origin.py` help you decide, `trash.py` the Recycle Bin, and `ui/` the screens. To run it:
+`differ.py`, `details.py` and `origin.py` help you decide, `trash.py` the Recycle Bin, `updates.py` new versions, and `ui/` the screens. To run it:
 `pip install -r requirements.txt`, then `python window.py`.
 
 Each push to `main` builds both apps on real Windows and Mac machines, checks the matching, opens the built app, clicks

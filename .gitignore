@@ -3,3 +3,5 @@ build/
 dist/
 *.dmg
 .ruff_cache/
+version.txt
+MicrosoftEdgeWebview2Setup.exe

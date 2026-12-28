@@ -1,5 +1,5 @@
 """What the app does, served to its own window. The screens (ui/) ask over 127.0.0.1, at an address with a secret in it
-that's new each start, so no other page or program can use it. Doubles itself never contacts anything else."""
+that's new each start, so no other page or program can use it."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import secrets
 import subprocess
 import sys
 import threading
+import webbrowser
 from collections import OrderedDict
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +23,7 @@ import differ
 import files
 import media
 import trash
+import updates
 from scanner import Memory, Scan
 
 APP = "Doubles"
@@ -46,6 +48,9 @@ class App:
         self.folder.mkdir(parents=True, exist_ok=True)
         self.settings = self.folder / "settings.json"
         self.pick: Callable[[], list[str]] = lambda: []  # window.py's folder chooser
+        self.updater = updates.Updater(self.folder)
+        self.close: Callable[[], None] = lambda: None  # closes the window (window.py)
+        self.reopen = False
         self.job: dict[str, Any] = {"id": 0, "progress": None, "done": True}
         self.cancelled = threading.Event()
         self.groups: dict[str, dict[str, Any]] = {}  # what the last scan found; nothing else can ever be removed
@@ -64,6 +69,17 @@ class App:
 
     def save(self, **new: Any) -> None:
         self.settings.write_text(json.dumps(self.saved() | new), "utf-8")
+
+    def update(self) -> dict[str, str]:
+        return {"version": updates.version(), "newer": self.updater.newer, "state": self.updater.state}
+
+    def use_update(self) -> None:
+        """Closes the app and opens the new version; or the page it's on, if it can't put itself in place."""
+        if self.updater.state == "ready":
+            self.reopen = True
+            self.close()
+        elif self.updater.state:
+            webbrowser.open(updates.PAGE)
 
     def set_theme(self, theme: str) -> None:
         self.save(theme=theme if theme in ("light", "dark") else "")
@@ -255,7 +271,7 @@ class awake:  # noqa: N801
             self.keeper.terminate()
 
 
-ASKED = {"start_info", "check_folders", "pick_folders", "take_dropped", "look_in", "scan", "cancel", "remove", "reveal", "open", "differ", "rescuable", "set_theme"}
+ASKED = {"start_info", "check_folders", "pick_folders", "take_dropped", "look_in", "scan", "cancel", "remove", "reveal", "open", "differ", "rescuable", "set_theme", "update", "use_update"}
 # ('unsafe-eval' is how pywebview talks to the page; only the app's own scripts ever load)
 POLICY = "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"
 

@@ -5,6 +5,7 @@ Doubles.dmg (.github/workflows/build.yml)."""
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -12,7 +13,8 @@ from typing import Any
 
 import webview
 
-from app import APP, App, serve
+import updates
+from app import APP, App, bundled, serve
 
 OPENS_SECONDS = 45.0
 
@@ -24,9 +26,26 @@ def say(text: str) -> None:
 
         ctypes.windll.user32.MessageBoxW(None, text, APP, 0x10)
     elif sys.platform == "darwin":
-        import subprocess
-
         subprocess.run(["osascript", "-e", "on run argv", "-e", 'display alert "Doubles" message (item 1 of argv)', "-e", "end run", text])
+
+
+def web_view() -> None:
+    """Windows 11 has Edge's web view, and so do most Windows 10 PCs. One that doesn't gets it from Microsoft, by itself."""
+    if sys.platform != "win32":
+        return
+    import winreg
+
+    key = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    for root, path in ((winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\{key}"), (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\{key}"), (winreg.HKEY_CURRENT_USER, rf"SOFTWARE\{key}")):
+        try:
+            with winreg.OpenKey(root, path) as k:
+                if winreg.QueryValueEx(k, "pv")[0] not in ("", "0.0.0.0"):
+                    return
+        except OSError:
+            pass
+    setup = bundled("MicrosoftEdgeWebview2Setup.exe")
+    if setup.exists():
+        subprocess.run([str(setup), "/silent", "/install"], check=False, timeout=600, **updates.NO_WINDOW)
 
 
 def open_window(app: App, address: str, work: Any = None, quiet: bool = False) -> None:
@@ -38,6 +57,7 @@ def open_window(app: App, address: str, work: Any = None, quiet: bool = False) -
         return list(window.create_file_dialog(webview.FileDialog.FOLDER, allow_multiple=sys.platform != "win32") or [])
 
     app.pick = pick
+    app.close = window.destroy
 
     def drop(e: dict[str, Any]) -> None:  # only the app side is told where a dragged folder really is
         with app.lock:
@@ -53,7 +73,7 @@ def open_window(app: App, address: str, work: Any = None, quiet: bool = False) -
     def watch() -> None:
         if not shown.wait(OPENS_SECONDS):
             if not quiet:
-                say("Doubles couldn’t open its window." + (" It needs Microsoft Edge WebView2, a free download from Microsoft." if sys.platform == "win32" else ""))
+                say("Doubles couldn’t open its window." + (" It needs Microsoft Edge WebView2, which it couldn’t install by itself. Check your internet connection, then open Doubles again." if sys.platform == "win32" else ""))
             os._exit(1)
 
     threading.Thread(target=watch, daemon=True).start()
@@ -68,14 +88,22 @@ def open_window(app: App, address: str, work: Any = None, quiet: bool = False) -
 def main() -> None:
     app = App()
     _, address = serve(app)
+    web_view()
+    app.updater.start()
     open_window(app, address)
     app.cancel()
-    os._exit(0)  # (a photo still being read doesn't keep a closed app around)
+    try:
+        app.updater.finish(app.reopen)
+    finally:
+        os._exit(0)  # (a photo still being read doesn't keep a closed app around)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 3 and sys.argv[1] == "--self-test":
-        from selftest import self_test
+    if len(sys.argv) > 2 and sys.argv[1] == updates.HELLO:  # (everything it needs was loaded to get here)
+        Path(sys.argv[2]).write_text(updates.version(), "utf-8")
+        sys.exit()
+    if len(sys.argv) > 3 and sys.argv[1] in ("--self-test", "--self-test-update"):
+        import selftest
 
-        self_test(Path(sys.argv[2]), Path(sys.argv[3]))
+        (selftest.self_test if sys.argv[1] == "--self-test" else selftest.update_test)(Path(sys.argv[2]), Path(sys.argv[3]))
     main()
