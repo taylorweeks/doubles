@@ -13,8 +13,9 @@ from typing import Any
 
 import webview
 
+import home
 import updates
-from app import APP, App, bundled, serve
+from app import APP, App, bundled, data_folder, serve
 
 OPENS_SECONDS = 45.0
 
@@ -86,6 +87,10 @@ def open_window(app: App, address: str, work: Any = None, quiet: bool = False) -
 
 
 def main() -> None:
+    if home.move_in():
+        os._exit(0)
+    if len(sys.argv) > 2 and sys.argv[1] == home.MOVED:
+        threading.Thread(target=home.tidy, args=(Path(sys.argv[2]),), daemon=True).start()
     app = App()
     _, address = serve(app)
     web_view()
@@ -101,6 +106,9 @@ def main() -> None:
 if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == updates.HELLO:  # (everything it needs was loaded to get here)
         Path(sys.argv[2]).write_text(updates.version(), "utf-8")
+        sys.exit()
+    if len(sys.argv) > 1 and sys.argv[1] == home.UNINSTALL:
+        home.uninstall(data_folder())
         sys.exit()
     if len(sys.argv) > 3 and sys.argv[1] in ("--self-test", "--self-test-update"):
         import selftest

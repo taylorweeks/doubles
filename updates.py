@@ -70,7 +70,7 @@ class Updater:
         if version() == "0.0.0":
             return
         if it := place():
-            _clear(_beside(it, "old"))
+            clear(beside(it, "old"))
         ended = threading.Event()
 
         def often() -> None:
@@ -100,14 +100,14 @@ class Updater:
         self.folder.mkdir(parents=True)
         got = self.folder / FILE
         self._fetch(got, int(about["size"]), str(about["sha256"]))
-        staged = _beside(it, "new")
-        _clear(staged)
+        staged = beside(it, "new")
+        clear(staged)
         try:
             _unpack(got, staged)
             if hello(staged) != new:
                 raise ValueError("The new version doesn't open")
         except BaseException:
-            _clear(staged)
+            clear(staged)
             raise
         finally:
             shutil.rmtree(self.folder, ignore_errors=True)
@@ -135,8 +135,8 @@ class Updater:
         it = place()
         if not staged or not it or not staged.exists():
             return False
-        old = _beside(it, "old")
-        _clear(old)
+        old = beside(it, "old")
+        clear(old)
         os.rename(it, old)  # (Windows lets a running program be renamed, though not deleted: that's for the next start)
         try:
             os.rename(staged, it)
@@ -144,17 +144,17 @@ class Updater:
             os.rename(old, it)
             return False
         if sys.platform != "win32":
-            _clear(old)
+            clear(old)
         if reopen:
             subprocess.Popen([str(it)] if sys.platform == "win32" else ["/usr/bin/open", "-n", str(it)], env=clean_env(), close_fds=True)
         return True
 
 
-def _beside(it: Path, what: str) -> Path:
+def beside(it: Path, what: str) -> Path:
     return it.with_name(f".{it.stem}-{what}{it.suffix}")
 
 
-def _clear(p: Path) -> None:
+def clear(p: Path) -> None:
     with contextlib.suppress(OSError):
         if p.is_dir():
             shutil.rmtree(p)

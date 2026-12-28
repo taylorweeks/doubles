@@ -10,8 +10,11 @@ Finds duplicate photos and videos: exact copies, and look-alikes that were resiz
 **First open.** The app isn't signed by Microsoft or Apple, so the computer asks once:
 
 - **Windows:** "Windows protected your PC" → **More info** → **Run anyway**.
-- **Mac:** open the .dmg and drag Doubles to Applications. Open it, and when the Mac says it can't check it, go to
+- **Mac:** open the .dmg, then open Doubles in it. When the Mac says it can't check it, go to
   **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+
+**It puts itself away.** The first time, Doubles moves itself where apps belong and opens from there: into Applications on a
+Mac, into your programs folder on Windows, with a Start menu and desktop shortcut.
 
 **How it works.** Choose folders and click **Find duplicates**. Exact copies come already marked; look-alikes wait for you
 to look. Nothing moves until you confirm. Files then go to the Recycle Bin or Trash, and at least one copy in every group
@@ -49,7 +52,7 @@ computer already has: Edge's on Windows, Safari's on a Mac.
 
 `window.py` is the window, `app.py` what the app does, `scanner.py` a scan (`files.py` lists and hashes, `media.py` reads
 photos and videos, `match.py` compares them, `deep.py`, `stars.py`, `grain.py` and `sound.py` do the deep search), `folders.py`,
-`differ.py`, `details.py` and `origin.py` help you decide, `trash.py` the Recycle Bin, `updates.py` new versions, and `ui/` the screens. To run it:
+`differ.py`, `details.py` and `origin.py` help you decide, `trash.py` the Recycle Bin, `home.py` moves it in, `updates.py` keeps it new, and `ui/` the screens. To run it:
 `pip install -r requirements.txt`, then `python window.py`.
 
 Each push to `main` builds both apps on real Windows and Mac machines, checks the matching, opens the built app, clicks

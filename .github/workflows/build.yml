@@ -102,6 +102,40 @@ jobs:
           "$app" --self-test-update "$RUNNER_TEMP/from" "$PWD/report/update.json" || code=$?
           cat report/update.json
           exit $code
+      # opened from a download, as a person does: it moves in, opens from there, and tidies up after itself
+      - name: Opened from Downloads (Windows)
+        if: env.NAME == 'windows'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $got = "$HOME\Downloads\Doubles.exe"; $there = "$env:LOCALAPPDATA\Programs\Doubles\Doubles.exe"
+          New-Item -ItemType Directory -Force "$HOME\Downloads" | Out-Null; Copy-Item dist\Doubles.exe $got
+          function Until($what, $seconds, $check) {
+            for ($i = 0; $i -lt $seconds; $i++) { if (& $check) { Write-Host "ok: $what (${i}s)"; return }; Start-Sleep 1 }
+            Write-Host "FAILED: $what"; Get-Process Doubles* | Select-Object Id, Path, MainWindowTitle | Format-Table | Out-String -Width 200 | Write-Host; exit 1
+          }
+          Start-Process $got
+          Until "its window is open, from the programs folder" 90 { Get-Process Doubles* | Where-Object { $_.Path -eq $there -and $_.MainWindowTitle } }
+          Until "the download is gone" 30 { -not (Test-Path $got) }
+          Until "it's in the Start menu and on the desktop" 5 { (Test-Path "$([Environment]::GetFolderPath('Programs'))\Doubles.lnk") -and (Test-Path "$([Environment]::GetFolderPath('Desktop'))\Doubles.lnk") }
+          Get-Process Doubles* | Stop-Process -Force; Start-Sleep 2
+          Start-Process "$([Environment]::GetFolderPath('Desktop'))\Doubles.lnk"
+          Until "it opens from its shortcut" 60 { Get-Process Doubles* | Where-Object { $_.MainWindowTitle } }
+          Get-Process Doubles* | Stop-Process -Force; Start-Sleep 2
+          Start-Process $there -ArgumentList "--uninstall"
+          Until "it uninstalls" 40 { -not (Test-Path (Split-Path $there)) -and -not (Test-Path "$([Environment]::GetFolderPath('Desktop'))\Doubles.lnk") }
+      - name: Opened from the disk image (Mac)
+        if: env.NAME == 'mac'
+        timeout-minutes: 5
+        run: |
+          hdiutil detach /tmp/doubles-image -force
+          hdiutil attach Doubles.dmg -nobrowse
+          until_() { what=$1; shift; for i in $(seq 90); do if eval "$@"; then echo "ok: $what (${i}s)"; return; fi; sleep 1; done; echo "FAILED: $what"; ps aux | grep -i doubles; ls -la /Applications /Volumes; exit 1; }
+          open /Volumes/Doubles/Doubles.app
+          until_ "it's running from Applications" 'pgrep -f "^/Applications/Doubles.app/Contents/MacOS/Doubles" >/dev/null'
+          until_ "its disk image is put away" '[ ! -d /Volumes/Doubles/Doubles.app ]'
+          sleep 5; pgrep -f "^/Applications/Doubles.app/Contents/MacOS/Doubles"
+          pkill -f /Applications/Doubles.app; codesign --verify --deep --strict /Applications/Doubles.app
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
