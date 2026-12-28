@@ -60,13 +60,13 @@ def make(lib: Path) -> None:
     film(lib / "other.mp4", 6, (640, 360), 30, 1_500_000)
 
 
-def in_bin() -> int:
+def in_bin(lib: Path) -> int:
     """How many of the removed files are in the Recycle Bin (named inside its $I files) or the Trash."""
     if sys.platform == "win32":
         n = 0
-        for i in Path(os.environ["SystemDrive"] + "\\$Recycle.Bin").glob("*/$I*"):
+        for i in Path(lib.resolve().drive + "\\$Recycle.Bin").glob("*/$I*"):  # (each drive has its own)
             try:
-                n += MARK.encode("utf-16-le") in i.read_bytes()
+                n += MARK.encode("utf-16-le") in i.read_bytes() and i.with_name("$R" + i.name[2:]).stat().st_size > 0  # (the file itself)
             except OSError:
                 pass
         return n
@@ -126,7 +126,7 @@ def steps(window: Any, lib: Path, out: Path) -> dict[str, Any]:
     found["said"] = window.evaluate_js("document.getElementById('done').innerText")
     shot("5-done")
     found["left"] = sorted(p.name for p in lib.rglob("*.*"))
-    found["in_bin"] = in_bin()
+    found["in_bin"] = in_bin(lib)
     return found
 
 
