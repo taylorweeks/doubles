@@ -151,7 +151,8 @@ assert (u.state, u.newer, u.staged) == ("ready", "2.0.2", waits)
 offer("2.0.3", whole=False)
 assert (u.state, u.newer, u.staged) == ("ready", "2.0.2", waits) and waits.read_text() == "2.0.2"
 offer("2.0.3")
-assert during[-1] == ("downloading", "2.0.3", None) and u.finish() and not u.finish() and here.read_text() == "2.0.3" and os.listdir(apps) == ["Doubles.app"]
+assert during[-1] == ("downloading", "2.0.3", None) and u.finish() and not u.finish() and here.read_text() == "2.0.3" and not waits.exists()
+assert set(os.listdir(apps)) == {"Doubles.app", *([".Doubles-old.app"] if sys.platform == "win32" else [])}  # (Windows clears the old one at the next start)
 print("a second update while one waits: ok")
 
 # cancelling
