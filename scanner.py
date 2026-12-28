@@ -1,0 +1,332 @@
+"""A whole scan: list, exact copies, then look-alikes. Fingerprints are kept (SQLite), so a second scan is fast."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import sqlite3
+import threading
+import time
+from collections import defaultdict
+from collections.abc import Callable, Iterable
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+import files as disk
+import match
+import media
+from files import Cancelled, File
+
+KEEP_BYTES = 256_000_000  # memory for detailed pixels, so most photos are opened only once
+Report = Callable[..., None]
+
+
+class Memory:
+    """What earlier scans worked out, by path. Only used while a file's size and time are unchanged."""
+
+    def __init__(self, path: Path | None) -> None:
+        if path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self._open(path)
+        except sqlite3.DatabaseError:  # damaged: start again, it only costs time
+            self.db.close()
+            if path:
+                path.unlink(missing_ok=True)
+            self._open(path)
+        self.lock = threading.Lock()
+
+    def _open(self, path: Path | None) -> None:
+        self.db = sqlite3.connect(str(path) if path else ":memory:", check_same_thread=False)
+        self.db.execute("CREATE TABLE IF NOT EXISTS known1 (path TEXT, what TEXT, size INT, mtime INT, info TEXT, data BLOB, PRIMARY KEY (path, what))")
+
+    def get(self, f: File, what: str) -> tuple[Any, bytes] | None:
+        with self.lock:
+            row = self.db.execute("SELECT info, data FROM known1 WHERE path=? AND what=? AND size=? AND mtime=?", (f.path, what, f.size, f.mtime)).fetchone()
+        return (json.loads(row[0]), row[1]) if row else None
+
+    def put(self, f: File, what: str, info: Any, data: bytes = b"") -> None:
+        with self.lock:
+            self.db.execute("REPLACE INTO known1 VALUES (?,?,?,?,?,?)", (f.path, what, f.size, f.mtime, json.dumps(info), data))
+
+    def save(self) -> None:
+        with self.lock:
+            self.db.commit()
+
+
+class Item:
+    """One distinct content: ten identical copies are looked at once, through the first of them."""
+
+    def __init__(self, f: File) -> None:
+        self.files = [f]
+        self.rep = f
+        self.kind = f.kind
+        self.info: dict[str, Any] = {}
+        self.sig: dict[str, Any] = {}
+        self.gray: Any = None
+        self.frames: Any = None
+
+
+class Scan:
+    def __init__(self, memory: Memory, report: Report, cancelled: threading.Event) -> None:
+        self.memory, self.cancelled = memory, cancelled
+        self._report, self._last = report, 0.0
+        self.unreadable = 0
+        self.kept = 0
+        self.cpus = os.cpu_count() or 4
+
+    def stop(self) -> None:
+        if self.cancelled.is_set():
+            raise Cancelled
+
+    def report(self, phase: str, done: int, total: int = 0) -> None:
+        now = time.monotonic()
+        if now - self._last > 0.1 or done == 0:
+            self._last = now
+            self._report(phase=phase, done=done, total=total)
+
+    def each(self, phase: str, items: list[Any], work: Callable[[Any], None], lanes: int) -> None:
+        """Every item, several at once. One that can't be read is counted and left out."""
+        if phase:
+            self.report(phase, 0, len(items))
+        lock = threading.Lock()
+        done = 0
+
+        def one(it: Any) -> None:
+            nonlocal done
+            self.stop()
+            try:
+                work(it)
+            except Cancelled:
+                raise
+            except Exception:  # whatever a damaged file does to a decoder
+                (it if isinstance(it, File) else it.rep).bad = True
+                with lock:
+                    self.unreadable += 1
+            with lock:
+                done += 1
+                if phase:
+                    self.report(phase, done, len(items))
+
+        with ThreadPoolExecutor(lanes) as pool:
+            waiting = set()
+            for it in items:
+                if len(waiting) >= lanes * 4:
+                    ready, waiting = wait(waiting, return_when=FIRST_COMPLETED)
+                    for r in ready:
+                        r.result()
+                waiting.add(pool.submit(one, it))
+            for r in waiting:
+                r.result()
+
+    def run(self, roots: list[str], similar: bool) -> dict[str, Any]:
+        try:
+            self.report("listing", 0)
+            found, skipped = disk.find(roots, self.stop, lambda n: self.report("listing", n))
+            photos = sum(f.kind == "photo" for f in found)
+            self.exact(found)
+            items: list[Item] = []
+            by_hash: dict[str, Item] = {}
+            for f in found:
+                if f.bad:
+                    continue
+                if f.hash and f.hash in by_hash:
+                    by_hash[f.hash].files.append(f)
+                    continue
+                items.append(Item(f))
+                if f.hash:
+                    by_hash[f.hash] = items[-1]
+            groups = [[it] for it in items]
+            if similar:
+                self.look(items)
+                groups = self.cluster(items)
+            made = self.finish([g for g in groups if len(g) > 1 or len(g[0].files) > 1])
+            return {"groups": made, "totals": {"photos": photos, "videos": len(found) - photos}, "skipped": skipped | {"unreadable": self.unreadable}}
+        finally:
+            self.memory.save()
+
+    # ---- exact copies ----
+    def exact(self, found: list[File]) -> None:
+        def together(fs: Iterable[File], key: Callable[[File], Any]) -> list[File]:
+            by = defaultdict(list)
+            for f in fs:
+                by[key(f)].append(f)
+            return [f for g in by.values() if len(g) > 1 for f in g]
+
+        quick: dict[int, str] = {}
+
+        def first(f: File) -> None:
+            known = self.memory.get(f, "quick")
+            quick[id(f)] = known[0] if known else disk.quick_hash(f)
+            if not known:
+                self.memory.put(f, "quick", quick[id(f)])
+
+        lanes = min(4, self.cpus)
+        sized = together(found, lambda f: f.size)
+        self.each("exact", sized, first, lanes)
+        likely = together((f for f in sized if not f.bad), lambda f: (f.size, quick[id(f)]))
+        total, read, lock = sum(f.size for f in likely), 0, threading.Lock()
+
+        def add(n: int) -> None:
+            nonlocal read
+            with lock:
+                read += n
+                self.report("verify", read, total)
+
+        def whole(f: File) -> None:
+            if known := self.memory.get(f, "full"):
+                f.hash = known[0]
+                add(f.size)
+            else:
+                f.hash = disk.full_hash(f, self.stop, add)
+                self.memory.put(f, "full", f.hash)
+
+        self.each("", likely, whole, lanes)  # (its progress is in bytes: add)
+
+    # ---- fingerprints ----
+    def photo(self, it: Item) -> None:
+        known = self.memory.get(it.rep, "photo")
+        if known:
+            it.info, sig = known[0]
+            it.sig = sig | {"c8": np.frombuffer(known[1], np.uint8).reshape(8, 8, 3)}
+            return
+        it.info, rgb = media.read_photo(it.rep.path)
+        it.sig = match.signature(rgb)
+        self.memory.put(it.rep, "photo", [it.info, {k: it.sig[k] for k in ("ph", "sd")}], it.sig["c8"].tobytes())
+        if self.kept < KEEP_BYTES:
+            it.gray = match.gray(rgb)
+            self.kept += it.gray.nbytes
+
+    def video(self, it: Item) -> None:
+        known = self.memory.get(it.rep, "video")
+        it.info = known[0] if known else media.video_info(it.rep.path)
+        if not known:
+            self.memory.put(it.rep, "video", it.info)
+
+    def frames(self, it: Item) -> None:
+        if known := self.memory.get(it.rep, "frames"):
+            it.frames = np.frombuffer(known[1], np.uint8).reshape(-1, 64, 64, 3)
+        else:
+            it.frames = media.video_frames(it.rep.path, it.info["dur"], self.stop)
+            self.memory.put(it.rep, "frames", None, it.frames.tobytes())
+
+    def look(self, items: list[Item]) -> None:
+        self.each("photos", [i for i in items if i.kind == "photo" and i.rep.ext in disk.PHOTO], self.photo, max(2, self.cpus))
+        videos = [i for i in items if i.kind == "video"]
+        self.each("videos", videos, self.video, max(2, self.cpus))
+        # only videos with a possible partner of the same length need their frames read
+        by_length = sorted((v for v in videos if v.info), key=lambda v: v.info["dur"])
+        near = [match.same_length(a.info["dur"], b.info["dur"]) for a, b in zip(by_length, by_length[1:], strict=False)]
+        want = [v for i, v in enumerate(by_length) if (i and near[i - 1]) or (i < len(near) and near[i])]
+        self.each("frames", want, self.frames, max(1, self.cpus // 2))
+
+    def detail(self, it: Item) -> Any:
+        """A photo's grey 128x128 pixels, kept between scans for the few that look like another."""
+        if it.gray is None:
+            if known := self.memory.get(it.rep, "gray"):
+                n = math.isqrt(len(known[1]))
+                return np.frombuffer(known[1], np.uint8).reshape(n, n)
+            it.gray = match.gray(media.read_photo(it.rep.path)[1])
+        self.memory.put(it.rep, "gray", None, it.gray.tobytes())
+        return it.gray
+
+    # ---- look-alikes ----
+    def cluster(self, items: list[Item]) -> list[list[Item]]:
+        for it in items:
+            it.rep.info = it.info
+
+        def best_first(its: Iterable[Item]) -> list[Item]:
+            return sorted(its, key=lambda i: match.rank(i.rep))
+
+        pics = best_first(i for i in items if i.sig and i.sig["sd"] >= match.MIN_DETAIL and min(i.info["w"], i.info["h"]) >= match.MIN_SIDE)
+        clips = best_first(i for i in items if i.frames is not None and len(i.frames))
+        total, out, placed = len(pics) + len(clips), [], set[int]()
+        ph = np.array([p.sig["ph"] for p in pics], np.uint64)
+        shape = np.array([math.log(p.info["w"] / p.info["h"]) for p in pics])
+        lengths = np.array([c.info["dur"] for c in clips])
+
+        def like(i: int) -> Any:
+            close = np.bitwise_count(ph[i + 1 :] ^ ph[i]) <= match.HASH
+            near = np.flatnonzero(close) + i + 1
+            return near[np.abs(shape[near] - shape[i]) <= match.SHAPE]
+
+        def same_photo(a: Item, b: Item) -> bool:
+            if a.info["pages"] != b.info["pages"] or match.chroma(a.sig["c8"], b.sig["c8"]) > match.CHROMA:
+                return False
+            side = min(a.info["w"], a.info["h"], b.info["w"], b.info["h"])
+            try:
+                return match.same_photo(self.detail(a), self.detail(b), side)
+            except (OSError, ValueError):
+                return False
+
+        # The best copy leads, and everything in a group is compared with it directly, so a group can never drift from
+        # photo to photo into something unrelated.
+        for its, candidates, same, before in (
+            (pics, like, same_photo, 0),
+            (clips, lambda i: np.flatnonzero(np.abs(lengths[i + 1 :] - lengths[i]) <= 1.5) + i + 1, self.same_video, len(pics)),
+        ):
+            taken = np.zeros(len(its), bool)
+            for i, lead in enumerate(its):
+                self.stop()
+                self.report("comparing", before + i, total)
+                if taken[i]:
+                    continue
+                group = [lead]
+                for j in candidates(i):
+                    if not taken[j] and same(lead, its[j]):
+                        taken[j] = True
+                        group.append(its[j])
+                placed.update(id(g) for g in group)
+                out.append(group)
+        return out + [[it] for it in items if id(it) not in placed]
+
+    def same_video(self, a: Item, b: Item) -> bool:
+        said = match.compare_videos(a.info, b.info, a.frames, b.frames)
+        if isinstance(said, bool):
+            return said
+        many, few = (a, b) if a.info["fps"] >= b.info["fps"] else (b, a)
+        span = min(0.2, max(0.1, 1.6 / few.info["fps"]))
+        at = media.frame_times(few.info["dur"])
+        try:
+            for t in said:
+                want = match.gray(few.frames[at.index(t)])
+                near = media.frames_around(many.rep.path, t, span, self.stop)
+                if not any(match.within(match.difference(match.gray(g), want), match.V_FRAME) for g in near):
+                    return False
+        except Cancelled:
+            raise
+        except Exception:
+            return False
+        return True
+
+    # ---- for the screen ----
+    def finish(self, clusters: list[list[Item]]) -> list[dict[str, Any]]:
+        def known(it: Item) -> None:
+            if not it.info and it.rep.ext not in disk.PHOTO_EXACT:  # an exact-only scan hasn't looked inside yet
+                it.info = media.read_photo(it.rep.path)[0] if it.kind == "photo" else media.video_info(it.rep.path)
+
+        before = self.unreadable
+        self.each("comparing", [it for c in clusters for it in c], known, max(2, self.cpus))
+        self.unreadable = before
+        groups = []
+        for c in clusters:
+            listed = []
+            for variant, it in enumerate(c):
+                for f in it.files:
+                    f.info = it.info
+                    listed.append((match.rank(f), variant, f))
+            listed.sort(key=lambda x: x[0])
+            fs = [{"path": f.path, "name": f.name, "dir": f.dir, "ext": f.ext, "kind": f.kind, "size": f.size, "mtime": f.mtime, "date": f.date * 1000,
+                   "w": f.info.get("w", 0), "h": f.info.get("h", 0), "dur": f.info.get("dur", 0), "taken": f.info.get("taken", 0) * 1000, "variant": v}
+                  for _, v, f in listed]  # fmt: skip
+            groups.append({"kind": fs[0]["kind"], "match": "exact" if len(c) == 1 else "similar", "files": fs})
+        groups.sort(key=lambda g: (-sum(f["size"] for f in g["files"][1:]), g["files"][0]["path"]))
+        for n, g in enumerate(groups, 1):
+            g["id"] = f"g{n}"
+            for i, f in enumerate(g["files"]):
+                f["id"] = f"g{n}-{i}"
+        return groups

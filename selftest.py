@@ -1,0 +1,150 @@
+"""The built app checked on the machine that builds it (build.yml): its real window opens, and in it a folder of made-up
+photos and videos is scanned, looked over and cleaned up, down to finding the removed files in the Recycle Bin or Trash.
+Usage: Doubles --self-test <empty folder> <report.json>"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import av
+import numpy as np
+from PIL import Image, ImageFilter
+
+import media  # noqa: F401  (teaches Pillow to write HEIC)
+
+MARK = f"doublestest{os.getpid()}"  # in the removed files' names, so they're recognised in the Trash
+
+
+def scene(seed: int, w: int = 1600, h: int = 1200) -> Image.Image:
+    rng = np.random.default_rng(seed)
+    a = np.asarray(Image.fromarray(rng.integers(0, 256, (9, 12, 3), np.uint8)).resize((w, h), Image.Resampling.BICUBIC)).copy()
+    for _ in range(14):
+        x, y, s = rng.integers(0, w - 200), rng.integers(0, h - 200), rng.integers(60, 200)
+        a[y : y + s, x : x + s] = rng.integers(0, 256, 3)
+    return Image.fromarray(a).filter(ImageFilter.GaussianBlur(1))
+
+
+def film(path: Path, seed: int, size: tuple[int, int], rate: int, bits: int) -> None:
+    wide = scene(seed, 1600, 720)
+    with av.open(str(path), "w") as box:
+        s = box.add_stream("mpeg4", rate=rate)
+        s.width, s.height, s.pix_fmt, s.bit_rate = *size, "yuv420p", bits
+        for i in range(rate * 6):
+            x = round(i / rate * 50)
+            f = av.VideoFrame.from_image(wide.crop((x, 0, x + 1280, 720)).resize(size, Image.Resampling.BILINEAR))
+            box.mux(s.encode(f))
+        box.mux(s.encode(None))
+
+
+def make(lib: Path) -> None:
+    (lib / "Old backup").mkdir(parents=True)
+    a, b = scene(1), scene(2)
+    a.save(lib / "IMG_1.jpg", quality=93)
+    shutil.copy2(lib / "IMG_1.jpg", lib / "Old backup" / f"IMG_1 {MARK} é 日本.jpg")
+    a.resize((800, 600)).save(lib / f"small {MARK}.webp", quality=70)
+    exif = Image.Exif()
+    exif[271] = "Apple"  # (a camera's own photo is kept over a converted copy)
+    b.save(lib / "IMG_2.heic", quality=80, exif=exif)
+    b.save(lib / f"IMG_2 {MARK}.png")
+    scene(3).save(lib / "IMG_3.jpg")
+    film(lib / "clip.mp4", 5, (1280, 720), 30, 6_000_000)
+    film(lib / f"clip {MARK}.mov", 5, (640, 360), 24, 1_500_000)
+    film(lib / "other.mp4", 6, (640, 360), 30, 1_500_000)
+
+
+def in_bin() -> int:
+    """How many of the removed files are in the Recycle Bin (named inside its $I files) or the Trash."""
+    if sys.platform == "win32":
+        n = 0
+        for i in Path(os.environ["SystemDrive"] + "\\$Recycle.Bin").glob("*/$I*"):
+            try:
+                n += MARK.encode("utf-16-le") in i.read_bytes()
+            except OSError:
+                pass
+        return n
+    return sum(MARK in n for n in os.listdir(Path.home() / (".Trash" if sys.platform == "darwin" else ".local/share/Trash/files")))
+
+
+def steps(window: Any, lib: Path, out: Path) -> dict[str, Any]:
+    found: dict[str, Any] = {}
+
+    def wait(script: str, seconds: float = 60) -> Any:
+        end = time.time() + seconds
+        while time.time() < end:
+            try:
+                if got := window.evaluate_js(script):
+                    return got
+            except Exception as exc:
+                found["last_error"] = str(exc)[:300]
+            time.sleep(0.3)
+        raise TimeoutError(script)
+
+    def shot(name: str) -> None:
+        try:
+            if sys.platform == "win32":
+                from PIL import ImageGrab
+
+                ImageGrab.grab().save(out.with_name(name + ".png"))
+            elif sys.platform == "darwin":
+                os.system(f"/usr/sbin/screencapture -x '{out.with_name(name + '.png')}'")
+        except Exception as exc:
+            found["no_picture"] = str(exc)
+
+    found["opens"] = bool(wait("document.querySelectorAll('#folders li').length === 1 && !document.getElementById('scan').disabled"))
+    found["browser"] = window.evaluate_js("navigator.userAgent")
+    shot("1-start")
+    window.evaluate_js("document.getElementById('scan').click()")
+    wait("document.querySelectorAll('.group').length > 0", 120)
+    wait("[...document.querySelectorAll('.frame img')].every((i) => i.complete && i.naturalWidth > 0)")
+    found["previews"] = window.evaluate_js("document.querySelectorAll('.frame img').length")
+    found["groups"] = json.loads(window.evaluate_js("JSON.stringify([...document.querySelectorAll('.group')].map((g) => [g.querySelector('h2').textContent, ...[...g.querySelectorAll('.name')].map((n) => n.title)]))"))
+    found["marked_first"] = window.evaluate_js("document.getElementById('tray-text').textContent")
+    shot("2-results")
+    window.evaluate_js("document.getElementById('mark-extras').click(); document.querySelector('.acts button:nth-child(2)').click()")
+    wait("document.getElementById('va').naturalWidth > 0 && document.getElementById('vb').naturalWidth > 0")
+    shot("3-compare")
+    before = sorted(p.name for p in lib.rglob("*.*"))
+    window.evaluate_js("document.getElementById('v-close').click(); document.getElementById('remove').click()")
+    time.sleep(1)
+    found["asks_first"] = sorted(p.name for p in lib.rglob("*.*")) == before
+    shot("4-confirm")
+    window.evaluate_js("document.getElementById('confirm-yes').click()")
+    wait("document.getElementById('done').open")
+    found["said"] = window.evaluate_js("document.getElementById('done').innerText")
+    shot("5-done")
+    found["left"] = sorted(p.name for p in lib.rglob("*.*"))
+    found["in_bin"] = in_bin()
+    return found
+
+
+KEPT = ["IMG_1.jpg", "IMG_2.heic", "IMG_3.jpg", "clip.mp4", "other.mp4"]
+
+
+def self_test(folder: Path, out: Path) -> None:
+    from app import App, serve
+    from window import open_window
+
+    lib = folder / "library"
+    os.environ["DOUBLES_DATA"] = str(folder / "data")
+    make(lib)
+    app = App()
+    app.settings.write_text(json.dumps({"folders": [str(lib)]}), "utf-8")
+    _, address = serve(app)
+
+    def work(window: Any) -> None:
+        r: dict[str, Any] = {"passed": False}
+        try:
+            r |= steps(window, lib, out)
+            r["passed"] = r["left"] == KEPT and r["in_bin"] == 4 and len(r["groups"]) == 3 and r["previews"] == 7 and r["asks_first"]
+        except BaseException as exc:
+            r["error"] = repr(exc)
+        out.write_text(json.dumps(r, indent=1, ensure_ascii=False), "utf-8")
+        os._exit(0 if r["passed"] else 1)
+
+    open_window(app, address, work, quiet=True)

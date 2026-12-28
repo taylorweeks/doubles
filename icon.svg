@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <rect x="100" y="100" width="824" height="824" rx="184" fill="#d9dcde"/>
+  <g transform="rotate(-9 420 470)"><rect x="196" y="262" width="440" height="372" rx="14" fill="#fff"/><rect x="226" y="292" width="380" height="270" fill="#8cc8ea"/><path d="M226 562V470l110-96 88 80 58-44 124 104v48z" fill="#155f9e"/><circle cx="520" cy="356" r="34" fill="#fff"/></g>
+  <g transform="rotate(6 610 580)"><rect x="392" y="396" width="440" height="372" rx="14" fill="#a9afb3"/><rect x="386" y="388" width="440" height="372" rx="14" fill="#fff"/><rect x="416" y="418" width="380" height="270" fill="#c6dfec"/><path d="M416 688V596l110-96 88 80 58-44 124 104v48z" fill="#7fa3bd"/><circle cx="710" cy="482" r="34" fill="#fff"/></g>
+  <g transform="translate(414 372) scale(3.9)" fill="#c3202a" stroke="#c3202a" stroke-width="3.4" stroke-linejoin="round"><path d="M13 16c9 7 15 14 24 23 7 6 9 10 16 16 10 10 21 19 33 31 1 1 1 3-1 3-2 0-3-1-5-2-11-9-20-19-31-29-6-6-10-11-16-17C24 32 17 27 11 20c-2-2 0-5 2-4z"/><path d="M84 11c2 0 3 2 2 4-8 10-17 18-25 28-6 7-10 12-16 19-9 9-17 17-27 26-2 2-5 1-4-2 7-9 16-16 24-25 6-7 11-13 17-20C64 31 73 22 81 13c1-1 2-2 3-2z"/></g>
+</svg>
