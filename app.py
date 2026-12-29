@@ -7,6 +7,7 @@ import base64
 import json
 import mimetypes
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -276,7 +277,7 @@ class awake:  # noqa: N801
 
 ASKED = {"start_info", "check_folders", "pick_folders", "take_dropped", "look_in", "scan", "cancel", "remove", "reveal", "open", "differ", "rescuable", "set_theme", "set_view", "update", "use_update"}
 # ('unsafe-eval' is how pywebview talks to the page; only the app's own scripts ever load)
-POLICY = "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'"
+POLICY = "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; frame-ancestors 'none'"
 
 
 def serve(app: App) -> tuple[ThreadingHTTPServer, str]:
@@ -302,12 +303,49 @@ def serve(app: App) -> tuple[ThreadingHTTPServer, str]:
                 return None
             return parts[1:]
 
+        def film(self, path: str) -> None:
+            """A video, or the part of it that's asked for: a player reads it in pieces, and skips about in it."""
+            size = os.path.getsize(path)
+            first, last = 0, size - 1
+            part = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
+            if part and any(part.groups()):
+                a, b = part.groups()
+                first, last = (int(a), min(int(b or last), last)) if a else (max(0, size - int(b)), last)
+                if first > last:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+            else:
+                self.send_response(200)
+            kind = {".mov": "video/quicktime", ".webm": "video/webm"}.get(os.path.splitext(path)[1].lower(), "video/mp4")
+            for k, v in {"Content-Type": kind, "Content-Length": str(last - first + 1), "Accept-Ranges": "bytes", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}.items():
+                self.send_header(k, v)
+            self.end_headers()
+            while first <= last:
+                try:
+                    with open(path, "rb") as f:  # (not held open while paused, or Windows couldn't move it to the Recycle Bin)
+                        f.seek(first)
+                        got = f.read(min(1 << 20, last - first + 1))
+                except OSError:
+                    got = b""
+                if not got:  # (it's gone, or shorter than it was)
+                    self.close_connection = True
+                    return
+                self.wfile.write(got)
+                first += len(got)
+
         def do_GET(self) -> None:  # noqa: N802
             if not (p := self.asked()):
                 return
             try:
                 if p[0] in ("small", "large"):
                     return self.answer(200, app.preview(p[1], 420 if p[0] == "small" else 1800), "image/jpeg")
+                if p[0] == "film" and app.files[p[1]]["kind"] == "video":
+                    return self.film(app.files[p[1]]["path"])
                 if len(p) == 1 and p[0] in SCREENS:
                     kind = "font/woff2" if p[0].endswith("woff2") else mimetypes.guess_type(p[0])[0] or ""
                     kind = "text/javascript" if p[0].endswith(".js") else kind  # (some PCs' settings get this one wrong)

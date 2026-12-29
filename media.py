@@ -89,7 +89,7 @@ def read_photo(path: str, closer: int = 0) -> tuple[dict[str, Any], Pixels, Any,
                 "fbmd": b"FBMD" in (img.info.get("photoshop") or {}).get(0x0404, b"") if isinstance(img.info.get("photoshop"), dict) else False}  # fmt: skip
         icc = img.info.get("icc_profile")
         side = 128 if min(w, h) >= 128 else 64
-        raw = img.info.get("exif", b"")
+        raw = img.info.get("exif") or b""  # (a HEIC without any says None)
         if img.format in ("JPEG", "MPO"):
             need = max(side * 6, closer)
             img.draft("RGB", (need, need))  # opens big JPEGs at a fraction of their size: much faster

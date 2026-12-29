@@ -60,6 +60,12 @@ r = scan(memory)
 assert len(r["groups"]) == 1 and {f["path"].replace("zz_hard", "IMG_1") for f in r["groups"][0]["files"]} == {str(p) for p in good}, r["groups"]
 assert r["groups"][0]["match"] == "exact" and len(r["skipped"]["libraries"]) == 1 and r["skipped"]["unreadable"] == 2, r["skipped"]
 assert scan(Memory(None), mode="exact")["groups"][0]["files"][0]["w"] == 1600
+bare = top / "bare"  # (photos with nothing written in them, as some apps save them)
+bare.mkdir()
+Image.open(photo).save(bare / "a.heic", quality=80)
+Image.open(photo).resize((800, 600)).save(bare / "b.heic", quality=80)
+r = scan(Memory(None), mode="deep", roots=[str(bare)])
+assert r["skipped"]["unreadable"] == 0 and len(r["groups"]) == 1, r
 print("only the right files are offered: ok")
 
 # removing: never the last copy, never a changed file, never without a Trash

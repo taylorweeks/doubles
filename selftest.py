@@ -34,7 +34,7 @@ def scene(seed: int, w: int = 1600, h: int = 1200) -> Image.Image:
 def film(path: Path, seed: int, size: tuple[int, int], rate: int, bits: int) -> None:
     wide = scene(seed, 1600, 720)
     with av.open(str(path), "w") as box:
-        s = box.add_stream("mpeg4", rate=rate)
+        s = box.add_stream("libx264" if "libx264" in av.codecs_available else "mpeg4", rate=rate)
         s.width, s.height, s.pix_fmt, s.bit_rate = *size, "yuv420p", bits
         for i in range(rate * 6):
             x = round(i / rate * 50)
@@ -139,6 +139,16 @@ def steps(window: Any, lib: Path, out: Path, found: dict[str, Any]) -> None:
             continue
         window.evaluate_js(f"document.querySelector('[data-pick={pick}]').click()")
         found["picks"].append(window.evaluate_js(tray).split(" ")[0])
+    # a video plays right there, and can be skipped about in
+    window.evaluate_js("openGroup(groups.find((g) => g.kind === 'video')); document.querySelector('.shot .frame').click(); document.querySelector('.play').click()")
+    try:
+        wait("document.querySelector('.pic video').currentTime > 0.3 && document.querySelector('.pic video').videoWidth === 1280", 20)
+        window.evaluate_js("document.querySelector('.pic video').currentTime = 4")
+        found["plays"] = wait("document.querySelector('.pic video').currentTime > 4.2", 20)
+    except TimeoutError:
+        found["plays"] = window.evaluate_js("document.getElementById('v-words').textContent || JSON.stringify([...document.querySelectorAll('.pic video')].map((v) => [v.currentTime, v.videoWidth, v.readyState, v.networkState, v.error && v.error.message]))")
+    shot("3-video")
+    window.evaluate_js("document.getElementById('v-close').click(); openGroup(null)")
     window.evaluate_js("document.querySelectorAll('.cover')[0].click(); document.querySelector('.shot .frame').click()")
     found["one_large"] = wait("document.getElementById('va').naturalWidth > 0 && document.getElementById('second').hidden")
     window.evaluate_js("document.querySelectorAll('#v-strip button')[1].click()")
@@ -180,7 +190,7 @@ def self_test(folder: Path, out: Path) -> None:
         r: dict[str, Any] = {"passed": False}
         try:
             steps(window, lib, out, r)
-            r["passed"] = r["left"] == KEPT and r["in_bin"] == 4 and len(r["groups"]) == r["cards"] == 4 and r["list"] == "list" and r["previews"] == 9 and "Cropped" in r["notes"].split("; ") and r["picks"] == PICKS and r["one_large"] and r["theme"] in ("light", "dark") and r["asks_first"]
+            r["passed"] = r["left"] == KEPT and r["in_bin"] == 4 and len(r["groups"]) == r["cards"] == 4 and r["list"] == "list" and r["previews"] == 9 and "Cropped" in r["notes"].split("; ") and r["picks"] == PICKS and r["plays"] is True and r["one_large"] and r["theme"] in ("light", "dark") and r["asks_first"]
         except BaseException as exc:
             r["error"] = repr(exc)
             r["seen"] = window.evaluate_js("JSON.stringify([document.body.innerText.slice(0, 600), [...document.querySelectorAll('img')].map((i) => [i.src.split('/').slice(-2).join('/'), i.complete, i.naturalWidth])])")

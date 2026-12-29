@@ -17,7 +17,7 @@ Finds duplicate photos and videos: exact copies, resized or converted ones, and 
 Mac, into your programs folder on Windows, with a Start menu and desktop shortcut.
 
 **How it works.** Choose folders, pick what to find (**Exact**, **Resized** or **Edited**) and click **Scan**. You get one tile
-for each photo; click it to see its copies, click a copy to enlarge it, and a second one to compare them. Exact copies come
+for each photo; click it to see its copies, click a copy to enlarge it (videos play there), and a second one to compare them. Exact copies come
 already marked; the rest wait for you to look. To go faster, mark them all at once: exact copies, all copies, or changed
 versions too, keeping the best of each. Changed versions that may hold more than the one you're keeping, such as collages and
 screenshots, are left for you. Nothing moves until you confirm. Files then go to the Recycle Bin or Trash, and at least one copy in every group

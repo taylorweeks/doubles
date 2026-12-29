@@ -337,17 +337,31 @@ function step(by) {
   do i = (i + by + n) % n; while (picked.length > 1 && vg.files[i] === picked[0]);
   picked[picked.length - 1] = vg.files[i]; drawViewer();
 }
+// A video plays where its picture is. One the web view can't play (an old .avi, say) opens in the computer's own player.
+function endFilm(pic) { const v = pic.querySelector('video'); if (!v) return; v.onerror = v.onloadeddata = null; v.pause(); v.removeAttribute('src'); v.load(); v.remove(); }
+const endFilms = () => document.querySelectorAll('.pic').forEach(endFilm);
+function play(pic, f) {
+  const v = el('video'); v.controls = v.playsInline = true; v.dataset.film = f.id;
+  v.muted = !!document.querySelector('.pic video');   // (two at once: only the first is heard)
+  const cannot = () => { endFilm(pic); pic.querySelector('.play').hidden = false; ask('open', f.id); $('v-words').textContent = 'This kind of video can’t play here, so it’s opening in your own player.'; };
+  v.onerror = cannot; v.onloadeddata = () => { if (!v.videoWidth) cannot(); };   // (sound, but no picture)
+  v.src = `film/${f.id}?v=${scanNo}`; pic.append(v); pic.querySelector('.play').hidden = true; v.play().catch(() => {}); v.focus();
+}
 function side(img, cap, f) {
+  const pic = img.parentElement, on = pic.querySelector('video'), b = pic.querySelector('.play');
+  if (on && (diff || on.dataset.film !== f.id)) endFilm(pic);
+  b.hidden = f.kind !== 'video' || diff || !!pic.querySelector('video'); b.onclick = () => play(pic, f);
   const src = `large/${f.id}?v=${scanNo}`; if (img.getAttribute('src') !== src) img.src = src;
   img.alt = f.name;
   const line = el('p', 'line', [facts(f), dated(f), placeOf(f.dir)].join(', ')); line.title = f.dir;
-  const acts = el('div', 'acts'); acts.append(act(out.has(f.id) ? 'Keep' : 'Mark for removal', () => { toggle(f); drawViewer(); }), act(f.kind === 'video' ? 'Play' : 'Open', () => ask('open', f.id)));
+  const acts = el('div', 'acts'); acts.append(act(out.has(f.id) ? 'Keep' : 'Mark for removal', () => { toggle(f); drawViewer(); }), act(f.kind === 'video' ? 'Open in player' : 'Open', () => ask('open', f.id)));
   const what = f === best(vg) ? 'Best copy' : f.note || f.from;
   cap.replaceChildren(el('b', '', f.name), line); if (what) cap.append(el('p', 'line what', what)); cap.append(acts);
   cap.closest('figure').classList.toggle('out', out.has(f.id));
 }
 async function drawViewer() {
   const [a, b] = picked, mine = ++turn, same = b && a.variant === b.variant, able = b && !same && a.kind === b.kind;
+  if (!b) endFilm($('vb').parentElement);
   $('second').hidden = !b; $('panes').classList.toggle('one', !b); side($('va'), $('ca'), a); if (b) side($('vb'), $('cb'), b);
   for (const t of $('v-strip').children) { const f = byId.get(t.dataset.v); t.setAttribute('aria-pressed', picked.includes(f)); t.classList.toggle('out', out.has(f.id)); }
   $('v-diff').hidden = !able; $('v-diff').setAttribute('aria-pressed', diff);
@@ -360,10 +374,11 @@ async function drawViewer() {
 }
 $('v-diff').onclick = () => { diff = !diff; drawViewer(); };
 $('v-close').onclick = () => $('viewer').close();
-$('viewer').addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); if (e.key === 'd' && !$('v-diff').hidden) $('v-diff').click(); });
+$('viewer').addEventListener('close', endFilms);
+$('viewer').addEventListener('keydown', (e) => { if (e.target.tagName === 'VIDEO') return; if (e.key === 'ArrowLeft') step(-1); if (e.key === 'ArrowRight') step(1); if (e.key === 'd' && !$('v-diff').hidden) $('v-diff').click(); });
 for (const p of document.querySelectorAll('.pic')) {   // press and hold to look closely at the same spot in both
   const aim = (e) => { const r = p.getBoundingClientRect(), o = `${((e.clientX - r.x) / r.width) * 100}% ${((e.clientY - r.y) / r.height) * 100}%`; for (const q of document.querySelectorAll('.pic img')) q.style.transformOrigin = o; };
-  p.addEventListener('pointerdown', (e) => { aim(e); p.setPointerCapture(e.pointerId); for (const q of document.querySelectorAll('.pic')) q.classList.add('zoom'); e.preventDefault(); });
+  p.addEventListener('pointerdown', (e) => { if (e.target.closest('.play, video')) return; aim(e); p.setPointerCapture(e.pointerId); for (const q of document.querySelectorAll('.pic')) q.classList.add('zoom'); e.preventDefault(); });
   p.addEventListener('pointermove', (e) => { if (p.classList.contains('zoom')) aim(e); });
   for (const t of ['pointerup', 'pointercancel']) p.addEventListener(t, () => { for (const q of document.querySelectorAll('.pic')) q.classList.remove('zoom'); });
 }
