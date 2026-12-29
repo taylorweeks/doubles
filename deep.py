@@ -7,7 +7,8 @@ import copy
 import itertools
 import math
 import threading
-from collections import Counter, OrderedDict
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +19,7 @@ import match
 import media
 import sound
 import stars
+from files import Recent
 
 if TYPE_CHECKING:
     from scanner import Item, Scan
@@ -28,6 +30,7 @@ FRAME = (4.5, 13.0)  # a video's frames are squeezed harder
 STILL = (3.5, 9.0)
 FINER = 1.3  # how much more detail than that an original has (stars.finer)
 COLLAGE = "A screenshot or collage with this photo in it"
+PRINT = "A photo of a print or a screen"
 OVERLAPS = "Overlaps the longer video"
 MIRRORED = {"Cropped": "Mirrored and cropped", "Cropped and tilted": "Mirrored, cropped and tilted", "Cropped and stretched": "Mirrored, cropped and stretched", "Edited version": "Mirrored and edited"}
 FRAMED = 1.6  # past this, a picture found inside another has an edge around it (stars.framed)
@@ -54,7 +57,7 @@ class Deep:
         self.scan, self.groups = scan, groups
         self.links: list[Link] = []
         self.lock = threading.Lock()
-        self.lately: OrderedDict[str, Any] = OrderedDict()
+        self.frames = Recent(4000)  # the star maps of moments in videos
 
     def run(self) -> list[Link]:
         lead = [(n, g[0]) for n, g in enumerate(self.groups)]
@@ -72,16 +75,8 @@ class Deep:
             self.links.append(Link(child, parent, note, sure, span))
 
     def near(self, it: Item) -> Any:
-        """A photo in grey, big enough to lay another over it. The last few are kept."""
-        with self.lock:
-            got = self.lately.get(it.rep.path)
-        if got is None:
-            got = media.read_photo(it.rep.path, stars.SIDE)[2]
-        with self.lock:
-            self.lately[it.rep.path] = got
-            self.lately.move_to_end(it.rep.path)
-            while len(self.lately) > 200:
-                self.lately.popitem(last=False)
+        """A photo in grey, big enough to lay another over it."""
+        got = self.scan.near(it.rep.path, lambda: media.read_photo(it.rep.path, stars.SIDE)[2])
         return np.ascontiguousarray(got[:, ::-1]) if it.flip else got
 
     @staticmethod
@@ -96,8 +91,6 @@ class Deep:
         photos = sorted(photos, key=lambda p: match.rank(p[1].rep))  # the best first, so others are said to be from it
         pairs = stars.candidates([it.stars for _, it in photos])  # (in that order too)
         family, joined = list(range(len(self.groups))), set[int]()
-
-        number = {it.rep.path: n for n, it in photos}
 
         def head(n: int) -> int:
             while family[n] != n:
@@ -133,8 +126,8 @@ class Deep:
                     if how[0] >= FLAT[0] and how[1] >= FLAT[1]:
                         if cut_out(a, b, p[0]):
                             return [not swapped, "Cropped and stretched" if stars.bent(p[0], size(b.info)) else "Cropped", p[1]]
-                        if p[3] > 0.1 and number[b.rep.path] not in joined:  # (of an original, not of a crop)
-                            return [swapped, "A photo of a print or a screen", p[1]]
+                        if p[3] > 0.1:
+                            return [swapped, PRINT, p[1]]
                 a, b, two = b, a, two[::-1]
             return None
 
@@ -163,23 +156,35 @@ class Deep:
             b = copy.copy(b)
             b.stars, b.flip = stars.mirrored(b.stars, stars.fitted(b.info)[0]), True
             said = compare(a, b)
-            return [said[0], MIRRORED.get(said[1], said[1]), said[2]] if said else ""
+            return said and [said[0], MIRRORED.get(said[1], said[1]), said[2]]
 
-        def look(pair: tuple[int, int], always: bool = False, mirror: bool = False) -> None:
-            (na, a), (nb, b) = photos[pair[0]], photos[pair[1]]
-            if (before_mirrors[na] == before_mirrors[nb] if mirror else head(na) == head(nb)) and not always:  # already known to belong together: no need to look at every two of them
-                return
+        def compared(pair: tuple[int, int], what: str = "part 3", how: Callable[[Item, Item], Any] = compare) -> Any:
+            a, b = photos[pair[0]][1], photos[pair[1]][1]
             if match.other_shot(a.info, b.info) or a.info["pages"] != b.info["pages"]:
-                return
-            if said := self.scan.pair("mirror", a, b, lambda: compare_mirrored(a, b)) if mirror else self.scan.pair("part 2", a, b, lambda: compare(a, b)):
-                self.add(*((nb, na) if said[0] else (na, nb)), said[1], said[2])
-                with self.lock:  # (a collage of four photos doesn't make them one family: a child joins its first parent's)
-                    child = nb if said[0] else na
-                    if child not in joined and head(na) != head(nb):
-                        joined.add(child)
-                        family[max(head(na), head(nb))] = min(head(na), head(nb))
+                return ""
+            return self.scan.pair(what, a, b, lambda: how(a, b))
 
-        self.scan.each("parts", pairs, look, max(2, self.scan.cpus))
+        def join(pair: tuple[int, int], said: Any) -> None:
+            child, parent = (photos[k][0] for k in (pair[::-1] if said[0] else pair))
+            if said[1] == PRINT and parent in joined:  # (one is of an original, not of a crop)
+                return
+            self.add(child, parent, said[1], said[2])
+            one, two = sorted((head(child), head(parent)))
+            if child not in joined and one != two:  # (a collage of four photos doesn't make them one family: a child joins its first parent's)
+                joined.add(child)
+                family[two] = one
+
+        def go_through(phase: str, pairs: list[tuple[int, int]], of: Callable[[int], int], *how: Any) -> None:
+            """Compares pairs, but for those whose families (`of`) are the same by then."""
+
+            def apart(pair: tuple[int, int]) -> bool:
+                return of(photos[pair[0]][0]) != of(photos[pair[1]][0])
+
+            for pair, said in self.scan.in_turn(phase, pairs, lambda p: apart(p) and compared(p, *how)):
+                if said and apart(pair):
+                    join(pair, said)
+
+        go_through("parts", pairs, head)
         # A file found to be from two others: those two should then be the same photo, unless it's a collage. Compare them
         # as well. With two such files in common they are, even if one was changed too much to tell by itself.
         came: dict[int, set[int]] = {}
@@ -191,14 +196,14 @@ class Deep:
         for two in shared.keys() - {frozenset((x.child, x.parent)) for x in self.links}:
             self.scan.stop()
             first, second = sorted(place[n] for n in two)
-            before = len(self.links)
-            look((first, second), True)
-            if len(self.links) == before and shared[two] >= 2 and not match.other_shot(photos[first][1].info, photos[second][1].info):
+            if said := compared((first, second)):
+                join((first, second), said)
+            elif shared[two] >= 2 and not match.other_shot(photos[first][1].info, photos[second][1].info):
                 self.add(photos[second][0], photos[first][0], "Edited version", 1.0)
         # What isn't together by now may be, across a mirror. (Each is compared with all of the other family, not only the
         # first to match, so a mirrored crop is said to be from the original and not from another mirrored copy.)
-        before_mirrors = [head(n) for n in range(len(family))]
-        self.scan.each("mirrors", stars.in_a_mirror([it.stars for _, it in photos]), lambda pair: look(pair, mirror=True), max(2, self.scan.cpus))
+        before = [head(n) for n in range(len(family))]
+        go_through("mirrors", stars.in_a_mirror([it.stars for _, it in photos]), before.__getitem__, "mirror 2", compare_mirrored)
 
     # ---- the preview hidden inside an edited photo ----
     def hidden(self, photos: list[tuple[int, Item]]) -> None:
@@ -230,11 +235,7 @@ class Deep:
 
         def hear(v: tuple[int, Item]) -> None:
             if v[1].info["audio"]:
-                if known := memory.get(v[1].rep, "sound"):
-                    marks[v[0]] = np.frombuffer(known[1], np.uint32).reshape(-1, 2)
-                else:
-                    marks[v[0]] = sound.listen(v[1].rep.path, stop)
-                    memory.put(v[1].rep, "sound", None, marks[v[0]].tobytes())
+                marks[v[0]] = memory.array(v[1].rep, "sound", np.uint32, (-1, 2), lambda: sound.listen(v[1].rep.path, stop))
 
         def see(v: tuple[int, Item]) -> None:
             closely = v[0] in close
@@ -247,7 +248,7 @@ class Deep:
                 got = looks[v[0]] = sound.watch(v[1].rep.path, v[1].info["dur"], stop, closely)
                 memory.put(v[1].rep, "looks", [len(got[0]), len(got[1])], b"".join(x.tobytes() for x in got))
 
-        self.scan.each("sound", videos, hear, max(2, self.scan.cpus), hide=True)
+        self.scan.each("sound", videos, hear)
         # Sound already finds the clips of videos that have it, so those are only skimmed. Silent ones are watched
         # closely; the others too if that's quick, as a clip may have lost its sound.
         quiet = {n for n, _ in videos if len(marks.get(n, ())) < 12}
@@ -255,9 +256,9 @@ class Deep:
         rest = [(n, it) for n, it in videos if n not in quiet and it.info["dur"] <= sound.LONG]
         if close and sum(it.info["dur"] for _, it in rest) <= CLOSELY:
             close |= {n for n, _ in rest}
-        self.scan.each("rhythm", videos, see, max(1, self.scan.cpus // 2), hide=True)
+        self.scan.each("rhythm", videos, see, max(1, self.scan.cpus // 2))
         self.looks = looks
-        at = {n: it for n, it in videos}
+        at = dict(videos)
         order = [n for n, _ in videos]
         maybe: dict[tuple[int, int], list[float]] = {}
         for i, j, shift, _ in sound.shared_sound([marks.get(n, np.zeros((0, 2), np.uint32)) for n in order]):
@@ -297,16 +298,20 @@ class Deep:
                     self.add(pb, pa, f"{clock(s)} to {clock(s + short)} of the longer video{', cropped' if cropped else ''}", 100.0 + short, None if cropped else (s, s + short))
                 return
 
-        self.scan.each("clips", list(maybe), check, max(1, self.scan.cpus // 2))
+        self.scan.each("clips", list(maybe), check)
 
     def same_picture(self, a: Item, b: Item, shift: float, within: tuple[float, float]) -> float | None:
         """Whether b's picture is a's from `shift` seconds in (a shared song isn't enough), and how much of it b shows."""
         stop, (first, last) = self.scan.stop, within
         good, telling, covers = 0, 0, []
+
+        def seen(it: Item, at: float, g: Any) -> stars.Stars:
+            return self.frames((it.rep.path, at), lambda: stars.find(g, stars.SIDE))
+
         for part in (0.15, 0.35, 0.5, 0.65, 0.85):
             t = first + (last - first) * part
             mine = media.gray_frames(b.rep.path, t, 0.0, stars.SIDE, stop, 1)[0]
-            sb = stars.find(mine[1], stars.SIDE)
+            sb = seen(b, *mine)
             if len(sb.look) < 12:
                 continue
             telling += 1
@@ -314,8 +319,8 @@ class Deep:
             want = mine[0] + shift
             near = media.gray_frames(a.rep.path, want, 0.14, stars.SIDE, stop)
             near.sort(key=lambda f: abs(f[0] - want))
-            for _, g in [near[0], *[max(side, key=lambda f: abs(f[0] - want)) for side in ([f for f in near[1:] if f[0] < want], [f for f in near[1:] if f[0] > want]) if side]]:
-                p = stars.place(stars.partners(stars.find(g, stars.SIDE), sb), g.shape[::-1], mine[1].shape[::-1])
+            for at, g in [near[0], *[max(side, key=lambda f: abs(f[0] - want)) for side in ([f for f in near[1:] if f[0] < want], [f for f in near[1:] if f[0] > want]) if side]]:
+                p = stars.place(stars.partners(seen(a, at, g), sb), g.shape[::-1], mine[1].shape[::-1])
                 if p is None:
                     break  # (not even the same scene)
                 if p.inside > 0.93 and match.within(stars.laid_over(g, mine[1], p), FRAME):
@@ -405,7 +410,7 @@ def settle(links: list[Link]) -> dict[int, tuple[int, str]]:
     fits there too; otherwise the surest link wins. None goes in circles."""
     parent: dict[int, tuple[int, str]] = {}
     children = {x.child for x in links}
-    for x in sorted(links, key=lambda x: (x.parent in children, -x.sure)):
+    for x in sorted(links, key=lambda x: (x.parent in children, -x.sure, x.child, x.parent)):
         top = x.parent
         while top in parent:
             top = parent[top][0]

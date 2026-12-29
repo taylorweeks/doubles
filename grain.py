@@ -9,6 +9,8 @@ import cv2
 import numpy as np
 from PIL import Image, JpegImagePlugin
 
+from files import Recent
+
 
 def _speckle(g: Any) -> tuple[Any, Any]:
     """The finest detail, and where the picture itself is smooth (so all of it there is grain)."""
@@ -40,7 +42,7 @@ def _middle(img: Image.Image, most: int = 1024) -> Image.Image:
     return img.crop((x, y, x + cw, y + ch)) if (cw, ch) != (w, h) else img
 
 
-def two_shots(path_a: str, path_b: str) -> bool:
+def two_shots(path_a: str, path_b: str, kept: Recent) -> bool:
     """Whether two photos that look the same are two presses of the shutter. Light falls on a sensor at random, so every
     shot has its own speckle, even from a tripod. Surfaces (grass, cloth) have fine detail too, which two shots do
     share, so the copy is re-enacted: a JPEG says how it was squeezed, and the finer photo squeezed the same way comes
@@ -55,7 +57,7 @@ def two_shots(path_a: str, path_b: str) -> bool:
         return False
     if squeeze[0] > squeeze[1]:
         a, b, squeeze = b, a, squeeze[::-1]
-    made, part = _middle(a.convert("RGB")), _middle(b.convert("L"))
+    made, part = (kept((i.filename, mode), lambda i=i, mode=mode: _middle(i.convert(mode))) for i, mode in ((a, "RGB"), (b, "L")))  # type: ignore[attr-defined]
     if squeeze[1]:
         out, sampling = io.BytesIO(), JpegImagePlugin.get_sampling(b)
         made.save(out, "JPEG", qtables=b.quantization, subsampling=sampling if sampling >= 0 else 2)  # type: ignore[attr-defined]

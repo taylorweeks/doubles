@@ -186,9 +186,20 @@ def _video(box: Any) -> Any:
     raise ValueError("No video in file")
 
 
+def begins(s: Any) -> float:
+    """When a stream starts, in seconds: not always at 0."""
+    return float(s.start_time * s.time_base) if s and s.start_time is not None else 0.0
+
+
+def upright(a: Any, frame: Any) -> Any:
+    """A frame's pixels, the way up it's meant to be seen."""
+    turn = round(frame.rotation / 90) % 4
+    return np.ascontiguousarray(np.rot90(a, turn)) if turn else a
+
+
 def _frames(box: Any, s: Any, t: float, stop: Callable[[], None]) -> Any:
     """Frames from time t on."""
-    start = float(s.start_time * s.time_base) if s.start_time is not None else 0.0
+    start = begins(s)
     box.seek(max(0, int((t + start) / s.time_base)) if s.time_base else 0, stream=s, backward=True)
     for frame in box.decode(s):
         stop()
@@ -216,10 +227,9 @@ def video_info(path: str) -> dict[str, Any]:
                 "software": _words(box.metadata.get("com.apple.quicktime.software") if not box.metadata.get("com.apple.quicktime.model") else "") or _words(box.metadata.get("encoder"))}  # fmt: skip
 
 
-def _small(frame: Any) -> Pixels:
-    rgb = frame.reformat(width=FRAME, height=FRAME, format="rgb24", interpolation="AREA").to_ndarray()
-    turn = round(frame.rotation / 90) % 4
-    return np.ascontiguousarray(np.rot90(rgb, turn)) if turn else rgb
+def small(frame: Any) -> Pixels:
+    """A frame squashed to 64x64."""
+    return upright(frame.reformat(width=FRAME, height=FRAME, format="rgb24", interpolation="AREA").to_ndarray(), frame)
 
 
 def peek_times(dur: float) -> list[float]:
@@ -233,7 +243,7 @@ def video_frames(path: str, times: list[float], stop: Callable[[], None]) -> Pix
     with av.open(path) as box:
         s = _video(box)
         for t in times:
-            out.append(_small(next(_frames(box, s, t, stop))[0]))
+            out.append(small(next(_frames(box, s, t, stop))[0]))
     return np.stack(out)
 
 
@@ -243,7 +253,7 @@ def frames_around(path: str, t: float, span: float, stop: Callable[[], None]) ->
         for frame, at in _frames(box, _video(box), max(0.0, t - span), stop):
             if at > t + span or len(out) >= 60:
                 break
-            out.append(_small(frame))
+            out.append(small(frame))
     return out
 
 
@@ -256,8 +266,7 @@ def gray_frames(path: str, t: float, span: float, side: int, stop: Callable[[], 
                 break
             f = min(1.0, side / max(frame.width, frame.height))
             g = frame.reformat(width=max(2, round(frame.width * f)), height=max(2, round(frame.height * f)), format="gray", interpolation="AREA").to_ndarray()
-            turn = round(frame.rotation / 90) % 4
-            out.append((at, np.ascontiguousarray(np.rot90(g, turn))))
+            out.append((at, upright(g, frame)))
     return out
 
 

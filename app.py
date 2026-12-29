@@ -13,7 +13,6 @@ import subprocess
 import sys
 import threading
 import webbrowser
-from collections import OrderedDict
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -48,7 +47,7 @@ class App:
         self.folder = data_folder()
         self.folder.mkdir(parents=True, exist_ok=True)
         self.settings = self.folder / "settings.json"
-        self.pick: Callable[[], list[str]] = lambda: []  # window.py's folder chooser
+        self.pick: Callable[[], list[str]] = list  # window.py's folder chooser
         self.updater = updates.Updater(self.folder)
         self.close: Callable[[], None] = lambda: None  # closes the window (window.py)
         self.reopen = False
@@ -58,7 +57,7 @@ class App:
         self.files: dict[str, dict[str, Any]] = {}
         self.dropped: list[str] = []
         self.lock = threading.Lock()
-        self.previews: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
+        self.previews = files.Recent(500)
         self.drawing = threading.Semaphore(max(2, min(6, os.cpu_count() or 4)))
 
     # ---- choosing ----
@@ -75,7 +74,7 @@ class App:
         self.save(view="list" if view == "list" else "grid")
 
     def update(self) -> dict[str, str]:
-        return {"version": updates.version(), "newer": self.updater.newer, "state": self.updater.state}
+        return {"newer": self.updater.newer, "state": self.updater.state}
 
     def use_update(self) -> None:
         """Closes the app and opens the new version; or the page it's on, if it can't put itself in place."""
@@ -234,19 +233,12 @@ class App:
 
     def preview(self, file: str, side: int) -> bytes:
         f = self.files[file]
-        key = (f["path"], f["mtime"], side)
-        with self.lock:
-            if key in self.previews:
-                self.previews.move_to_end(key)
-                return self.previews[key]
-        with self.drawing:
-            made = media.preview(f["path"], f["kind"], f["dur"], side)
-        with self.lock:
-            self.previews[key] = made
-            while len(self.previews) > 500:
-                self.previews.popitem(last=False)
-        return made
 
+        def draw() -> bytes:
+            with self.drawing:
+                return media.preview(f["path"], f["kind"], f["dur"], side)
+
+        return self.previews((f["path"], f["mtime"], side), draw)
 
     def differ(self, a: str, b: str) -> dict[str, str]:
         with self.drawing:
@@ -254,7 +246,7 @@ class App:
         return {"picture": "data:image/jpeg;base64," + base64.b64encode(picture).decode(), "words": words}
 
 
-class awake:  # noqa: N801
+class awake:
     """The computer doesn't go to sleep in the middle of a scan."""
 
     def __enter__(self) -> None:
@@ -287,12 +279,15 @@ def serve(app: App) -> tuple[ThreadingHTTPServer, str]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
-        def answer(self, code: int, body: bytes, kind: str) -> None:
+        def begin(self, code: int, kind: str, size: int, **more: str) -> None:
             self.send_response(code)
-            for k, v in {"Content-Type": kind, "Content-Length": str(len(body)), "Cache-Control": "no-store", "Content-Security-Policy": POLICY,
-                         "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}.items():  # fmt: skip
-                self.send_header(k, v)
+            for k, v in {"Content-Type": kind, "Content-Length": str(size), "Cache-Control": "no-store", "Content-Security-Policy": POLICY,
+                         "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", **more}.items():  # fmt: skip
+                self.send_header(k.replace("_", "-"), v)
             self.end_headers()
+
+        def answer(self, code: int, body: bytes, kind: str) -> None:
+            self.begin(code, kind, len(body))
             self.wfile.write(body)
 
         def asked(self) -> list[str] | None:
@@ -307,24 +302,16 @@ def serve(app: App) -> tuple[ThreadingHTTPServer, str]:
             """A video, or the part of it that's asked for: a player reads it in pieces, and skips about in it."""
             size = os.path.getsize(path)
             first, last = 0, size - 1
+            kind = {".mov": "video/quicktime", ".webm": "video/webm"}.get(os.path.splitext(path)[1].lower(), "video/mp4")
             part = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
             if part and any(part.groups()):
                 a, b = part.groups()
                 first, last = (int(a), min(int(b or last), last)) if a else (max(0, size - int(b)), last)
                 if first > last:
-                    self.send_response(416)
-                    self.send_header("Content-Range", f"bytes */{size}")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                self.send_response(206)
-                self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+                    return self.begin(416, kind, 0, Content_Range=f"bytes */{size}")
+                self.begin(206, kind, last - first + 1, Accept_Ranges="bytes", Content_Range=f"bytes {first}-{last}/{size}")
             else:
-                self.send_response(200)
-            kind = {".mov": "video/quicktime", ".webm": "video/webm"}.get(os.path.splitext(path)[1].lower(), "video/mp4")
-            for k, v in {"Content-Type": kind, "Content-Length": str(last - first + 1), "Accept-Ranges": "bytes", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}.items():
-                self.send_header(k, v)
-            self.end_headers()
+                self.begin(200, kind, size, Accept_Ranges="bytes")
             while first <= last:
                 try:
                     with open(path, "rb") as f:  # (not held open while paused, or Windows couldn't move it to the Recycle Bin)
@@ -338,7 +325,7 @@ def serve(app: App) -> tuple[ThreadingHTTPServer, str]:
                 self.wfile.write(got)
                 first += len(got)
 
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             if not (p := self.asked()):
                 return
             try:
@@ -359,7 +346,7 @@ def serve(app: App) -> tuple[ThreadingHTTPServer, str]:
                 pass
             self.answer(404, b"", "text/plain")
 
-        def do_POST(self) -> None:  # noqa: N802
+        def do_POST(self) -> None:
             if not (p := self.asked()):
                 return
             sent = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"[]")
@@ -371,7 +358,7 @@ def serve(app: App) -> tuple[ThreadingHTTPServer, str]:
                 said = {"error": str(exc)}
             self.answer(200, json.dumps(said).encode(), "application/json")
 
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        def log_message(self, format: str, *args: Any) -> None:
             pass
 
     class Server(ThreadingHTTPServer):

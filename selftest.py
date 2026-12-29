@@ -133,8 +133,11 @@ def steps(window: Any, lib: Path, out: Path, found: dict[str, Any]) -> None:
     found["picks"] = []
     for pick in ("changed", "exact", "exact", "each", "copies"):
         if pick == "each":  # "Keep only the best" in every group: all the others go, the cropped one too
+            found["one_stays"] = True
             for n in range(found["cards"]):
-                window.evaluate_js(f"document.querySelectorAll('.cover')[{n}].click(); [...document.querySelectorAll('.group header button')].find((b) => b.textContent === 'Keep only the best').click()")
+                window.evaluate_js(f"document.querySelectorAll('.cover')[{n}].click(); document.querySelectorAll('.group .mark').forEach((x) => x.click())")
+                found["one_stays"] &= bool(window.evaluate_js("document.querySelectorAll('.group .shot:not(.out)').length === 1"))  # (with every one of them crossed out)
+                window.evaluate_js("[...document.querySelectorAll('.group header button')].find((b) => b.textContent === 'Keep only the best').click()")
             found["picks"].append(window.evaluate_js(tray).split(" ")[0])
             continue
         window.evaluate_js(f"document.querySelector('[data-pick={pick}]').click()")
@@ -190,7 +193,7 @@ def self_test(folder: Path, out: Path) -> None:
         r: dict[str, Any] = {"passed": False}
         try:
             steps(window, lib, out, r)
-            r["passed"] = r["left"] == KEPT and r["in_bin"] == 4 and len(r["groups"]) == r["cards"] == 4 and r["list"] == "list" and r["previews"] == 9 and "Cropped" in r["notes"].split("; ") and r["picks"] == PICKS and r["plays"] is True and r["one_large"] and r["theme"] in ("light", "dark") and r["asks_first"]
+            r["passed"] = r["left"] == KEPT and r["in_bin"] == 4 and len(r["groups"]) == r["cards"] == 4 and r["list"] == "list" and r["previews"] == 9 and "Cropped" in r["notes"].split("; ") and r["picks"] == PICKS and r["one_stays"] and r["plays"] is True and r["one_large"] and r["theme"] in ("light", "dark") and r["asks_first"]
         except BaseException as exc:
             r["error"] = repr(exc)
             r["seen"] = window.evaluate_js("JSON.stringify([document.body.innerText.slice(0, 600), [...document.querySelectorAll('img')].map((i) => [i.src.split('/').slice(-2).join('/'), i.complete, i.naturalWidth])])")

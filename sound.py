@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 
 import match
-from media import _video
+from media import _video, begins, small
 
 RATE, HOP, WINDOW = 8000, 256, 1024
 TICK = HOP / RATE  # 32 ms
@@ -39,8 +39,7 @@ def listen(path: str, stop: Callable[[], None]) -> Any:
             if begin is None:
                 begin = frame.time or 0.0
                 v = next(iter(box.streams.video), None)
-                zero = float(v.start_time * v.time_base) if v and v.start_time is not None else 0.0
-                gap = round((begin - zero) * RATE)
+                gap = round((begin - begins(v)) * RATE)
                 if 0 < gap < RATE * 60:
                     parts.append(np.zeros(gap, np.int16))
             parts += [f.to_ndarray().ravel() for f in turn.resample(frame)]
@@ -134,8 +133,7 @@ def watch(path: str, dur: float, stop: Callable[[], None], closely: bool = True)
         s.codec_context.options = {"skip_loop_filter": "all"}  # (a rough look will do, and it's quicker)
         if not closely:
             s.codec_context.skip_frame = "NONKEY"
-        start = float(s.start_time * s.time_base) if s.start_time is not None else 0.0
-        due = 0
+        start, due = begins(s), 0
         for frame in box.decode(s):
             stop()
             t = (frame.time or 0.0) - start
@@ -145,9 +143,7 @@ def watch(path: str, dur: float, stop: Callable[[], None], closely: bool = True)
             if k >= n:
                 break
             due = k + 1
-            rgb = frame.reformat(width=64, height=64, format="rgb24", interpolation="AREA").to_ndarray()
-            turn = round(frame.rotation / 90) % 4
-            rgb = np.rot90(rgb, turn) if turn else rgb
+            rgb = small(frame)
             mean = rgb.reshape(-1, 3).mean(axis=0)
             beat[k] = (mean.mean(), mean[0] - mean[1], mean[2] - mean[1])
             sig = match.signature(rgb)

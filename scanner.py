@@ -8,9 +8,9 @@ import os
 import sqlite3
 import threading
 import time
-from collections import defaultdict
-from collections.abc import Callable, Iterable
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from collections import defaultdict, deque
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +58,22 @@ class Memory:
         with self.lock:
             self.db.execute("REPLACE INTO known2 VALUES (?,?,?,?,?,?)", (f.path, what, f.size, f.mtime, json.dumps(info), data))
 
+    def value(self, f: File, what: str, make: Callable[[], Any]) -> Any:
+        """Something about a file: remembered, or else worked out now and kept."""
+        if known := self.get(f, what):
+            return known[0]
+        made = make()
+        self.put(f, what, made)
+        return made
+
+    def array(self, f: File, what: str, form: Any, shape: tuple[int, ...], make: Callable[[], Any]) -> Any:
+        """The same, for numbers by the thousand."""
+        if known := self.get(f, what):
+            return np.frombuffer(known[1], form).reshape(shape)
+        made = make()
+        self.put(f, what, None, made.tobytes())
+        return made
+
     def save(self) -> None:
         with self.lock:
             self.db.commit()
@@ -89,6 +105,8 @@ class Scan:
         self._report, self._last = report, 0.0
         self.unreadable = 0
         self.kept = 0
+        self.near = disk.Recent(1000)  # photos in grey, big enough to lay another over (about 0.2 MB each)
+        self.middles = disk.Recent(24)  # what grain.py looks at, of the best copies (up to 3 MB each)
         self.cpus = os.cpu_count() or 4
 
     def stop(self) -> None:
@@ -97,20 +115,33 @@ class Scan:
 
     def report(self, phase: str, done: int, total: int = 0) -> None:
         now = time.monotonic()
-        if now - self._last > 0.1 or done == 0:
+        if phase and (now - self._last > 0.1 or done == 0):
             self._last = now
             self._report(phase=phase, done=done, total=total)
 
-    def each(self, phase: str, items: list[Any], work: Callable[[Any], None], lanes: int, hide: bool = True) -> None:
-        """Every item, several at once. One that can't be read is left out; and counted, the first time."""
-        if phase:
-            self.report(phase, 0, len(items))
-        lock = threading.Lock()
-        done = 0
+    def in_turn(self, phase: str, items: list[Any], work: Callable[[Any], Any], lanes: int = 0) -> Iterator[tuple[Any, Any]]:
+        """Each item with what `work` makes of it: several at once, but handed over in order, so what's decided from
+        them never depends on which was done first."""
 
-        def one(it: Any) -> None:
-            nonlocal done
+        def one(it: Any) -> Any:
             self.stop()
+            return work(it)
+
+        self.report(phase, 0, len(items))
+        waiting, done = deque[Any](), 0
+        with ThreadPoolExecutor(lanes or max(2, self.cpus)) as pool:
+            for n, it in enumerate(items, 1):
+                waiting.append((it, pool.submit(one, it)))
+                while waiting and (n == len(items) or len(waiting) > 256 or waiting[0][1].done()):
+                    first, made = waiting.popleft()
+                    yield first, made.result()
+                    done += 1
+                    self.report(phase, done, len(items))
+
+    def each(self, phase: str, items: list[Any], work: Callable[[Any], None], lanes: int = 0, hide: bool = True) -> None:
+        """Every item, several at once. One that can't be read is left out; and counted, the first time."""
+
+        def careful(it: Any) -> bool:
             try:
                 work(it)
             except Cancelled:
@@ -118,23 +149,10 @@ class Scan:
             except Exception:  # whatever a damaged file does to a decoder
                 if not hide:
                     (it if isinstance(it, File) else it.rep).bad = True
-                    with lock:
-                        self.unreadable += 1
-            with lock:
-                done += 1
-                if phase:
-                    self.report(phase, done, len(items))
+                    return True
+            return False
 
-        with ThreadPoolExecutor(lanes) as pool:
-            waiting = set()
-            for it in items:
-                if len(waiting) >= lanes * 4:
-                    ready, waiting = wait(waiting, return_when=FIRST_COMPLETED)
-                    for r in ready:
-                        r.result()
-                waiting.add(pool.submit(one, it))
-            for r in waiting:
-                r.result()
+        self.unreadable += sum(bad for _, bad in self.in_turn(phase, items, careful, lanes))
 
     def run(self, roots: list[str], mode: str) -> dict[str, Any]:
         """`mode`: exact copies only; similar ones too; or deep, for parts and changed versions as well."""
@@ -177,10 +195,7 @@ class Scan:
         quick: dict[int, str] = {}
 
         def first(f: File) -> None:
-            known = self.memory.get(f, "quick")
-            quick[id(f)] = known[0] if known else disk.quick_hash(f)
-            if not known:
-                self.memory.put(f, "quick", quick[id(f)])
+            quick[id(f)] = self.memory.value(f, "quick", lambda: disk.quick_hash(f))
 
         lanes = min(4, self.cpus)
         sized = together(found, lambda f: f.size)
@@ -219,35 +234,28 @@ class Scan:
                 it.gray = match.gray(rgb)
                 self.kept += it.gray.nbytes
             if self.deep:
+                self.near(it.rep.path, lambda: near)
                 it.stars, it.hidden = stars.find(near), b"" if hidden is None else hidden.tobytes()
                 self.memory.put(it.rep, "stars", len(it.hidden), it.hidden + it.stars.pack())
         if points:
             it.hidden, it.stars = points[1][: points[0]], stars.Stars.unpack(points[1][points[0] :])
 
     def video(self, it: Item) -> None:
-        known = self.memory.get(it.rep, "video")
-        it.info = known[0] if known else media.video_info(it.rep.path)
-        if not known:
-            self.memory.put(it.rep, "video", it.info)
+        it.info = self.memory.value(it.rep, "video", lambda: media.video_info(it.rep.path))
 
     def peek(self, it: Item) -> None:
-        if known := self.memory.get(it.rep, "peek"):
-            it.peek = np.frombuffer(known[1], np.uint8).reshape(-1, 64, 64, 3)
-        else:
-            it.peek = media.video_frames(it.rep.path, media.peek_times(it.info["dur"]), self.stop)
-            self.memory.put(it.rep, "peek", None, it.peek.tobytes())
+        it.peek = self.shown(it, "peek", media.peek_times)
 
     def frames(self, it: Item) -> None:
-        if known := self.memory.get(it.rep, "frames"):
-            it.frames = np.frombuffer(known[1], np.uint8).reshape(-1, 64, 64, 3)
-        else:
-            it.frames = media.video_frames(it.rep.path, media.frame_times(it.info["dur"]), self.stop)
-            self.memory.put(it.rep, "frames", None, it.frames.tobytes())
+        it.frames = self.shown(it, "frames", media.frame_times)
+
+    def shown(self, it: Item, what: str, times: Callable[[float], list[float]]) -> Any:
+        return self.memory.array(it.rep, what, np.uint8, (-1, 64, 64, 3), lambda: media.video_frames(it.rep.path, times(it.info["dur"]), self.stop))
 
     def look(self, items: list[Item]) -> None:
-        self.each("photos", [i for i in items if i.kind == "photo" and i.rep.ext in disk.PHOTO], self.photo, max(2, self.cpus), hide=False)
+        self.each("photos", [i for i in items if i.kind == "photo" and i.rep.ext in disk.PHOTO], self.photo, hide=False)
         videos = [i for i in items if i.kind == "video"]
-        self.each("videos", videos, self.video, max(2, self.cpus), hide=False)
+        self.each("videos", videos, self.video, hide=False)
         # only videos with a possible partner of the same length need their frames read
         by_length = sorted((v for v in videos if v.info), key=lambda v: v.info["dur"])
 
@@ -349,22 +357,22 @@ class Scan:
     def pair(self, what: str, a: Item, b: Item, work: Callable[[], Any]) -> Any:
         """The answer about two files, remembered between scans."""
         what = f"{what}|{b.rep.path}|{b.rep.size}|{b.rep.mtime}"
-        if known := self.memory.get(a.rep, what):
-            return known[0]
-        try:
-            said = work()
-        except Cancelled:
-            raise
-        except Exception:  # (as in each)
-            said = ""
-        self.memory.put(a.rep, what, said or "")
-        return said
+
+        def careful() -> Any:
+            try:
+                return work() or ""
+            except Cancelled:
+                raise
+            except Exception:  # (as in each)
+                return ""
+
+        return self.memory.value(a.rep, what, careful)
 
     def one_shot(self, a: Item, b: Item) -> bool:
         """False if the grain shows they're two presses of the shutter."""
         if a.way != b.way or (a.info["w"], a.info["h"]) != (b.info["w"], b.info["h"]):
             return True
-        return not self.pair("grain", a, b, lambda: grain.two_shots(a.rep.path, b.rep.path))
+        return not self.pair("grain", a, b, lambda: grain.two_shots(a.rep.path, b.rep.path, self.middles))
 
     def closer(self, groups: list[list[Item]]) -> list[list[Item]]:
         """Second shots out of the groups, and enlarged copies off the top of them."""
@@ -377,7 +385,7 @@ class Scan:
                 if not self.one_shot(*two):
                     other.add(id(two[1]))
 
-            self.each("closer", [(g[0], it) for g in todo for it in g[1:]], check, max(2, self.cpus))
+            self.each("closer", [(g[0], it) for g in todo for it in g[1:]], check)
             again = []
             for g in todo:
                 done.append([it for it in g if id(it) not in other])
@@ -397,7 +405,7 @@ class Scan:
                 top.note = "Enlarged from a smaller photo"
                 g.sort(key=lambda it: match.rank(it.rep))
 
-        self.each("closer", [g for g in done if len(g) > 1 and g[0].kind == "photo"], honest, max(2, self.cpus))
+        self.each("closer", [g for g in done if len(g) > 1 and g[0].kind == "photo"], honest)
         for g in done:
             for it in g[1:]:
                 if it.way != g[0].way:
@@ -446,7 +454,7 @@ class Scan:
             if not it.info and it.rep.ext not in disk.PHOTO_EXACT:  # an exact-only scan hasn't looked inside yet
                 it.info = media.read_photo(it.rep.path)[0] if it.kind == "photo" else media.video_info(it.rep.path)
 
-        self.each("comparing", [it for c in clusters for it in c], known, max(2, self.cpus))
+        self.each("comparing", [it for c in clusters for it in c], known)
         groups = []
         for c in clusters:
             listed = []

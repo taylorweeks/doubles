@@ -17,7 +17,7 @@ async function job(id, onProgress) {
 }
 let mac = false, usual = [], folders = [], groups = [], whole = [], scanNo = 0;
 let mode = 'similar', showing = 'all', view = 'grid', opened = null, visible = [], drawn = 0;
-const out = new Set();              // ids marked for removal
+const out = new Set();              // the files marked for removal
 const byId = new Map();
 
 // ---- words and numbers ----
@@ -29,6 +29,7 @@ function size(b) {
   while (b >= k && i < 4) { b /= k; i++; }
   return `${b.toLocaleString(undefined, { maximumFractionDigits: i > 2 ? 1 : b < 10 && i > 1 ? 1 : 0 })} ${u[i]}`;
 }
+const bulk = (files) => size(files.reduce((n, f) => n + f.size, 0));
 const clock = (s) => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = String(s % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`; };
 const bin = () => (mac ? 'Trash' : 'Recycle Bin');
 const base = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
@@ -129,7 +130,7 @@ $('again').onclick = () => { say(); show('start'); };
 
 // ---- results ----
 // A crop, a clip or an edit isn't a spare copy: it's shown, but only ever marked by hand. `extras` are the plain ones.
-const extras = (g) => { const best = g.files.find((f) => !f.note) || g.files[0]; return g.files.filter((f) => f !== best && !f.note); };
+const extras = (g) => g.files.filter((f) => f !== best(g) && !f.note);
 // What each way of marking many at once would mark in a group. If the best one was marked by hand, the one chosen instead
 // still stays. A changed version that may hold more than the best does is left for a person to mark: a collage or a clip that
 // runs on past the longer video (`more`), or a crop with more pixels than the whole.
@@ -138,9 +139,12 @@ const PICKS = {
   copies: ['Mark every copy, and keep the best of each', (f) => !f.note],
   changed: ['Mark every copy, crop, edit and clip, and keep the best of each. Any that may hold more than the best one, such as collages, are left to you', (f, keep) => !f.more && !(pixels(f) > 1.02 * pixels(keep) && !f.note.startsWith('Enlarged'))],
 };
+const best = (g) => g.files.find((f) => !f.note) || g.files[0];
+const marked = (g) => g.files.filter((f) => out.has(f));
+const mark = (g, files) => { g.files.forEach((f) => out.delete(f)); files.forEach((f) => out.add(f)); paint(g); };   // just these
 function wanted(g, pick) {
-  const left = g.files.filter((f) => !out.has(f.id)), b = best(g), keep = left.includes(b) ? b : left.find((f) => !f.note) || left[0];
-  if (keep.note && !b.note) return g.files.filter((f) => out.has(f.id));   // only a changed one is being kept, by choice
+  const left = g.files.filter((f) => !out.has(f)), b = best(g), keep = left.includes(b) ? b : left.find((f) => !f.note) || left[0];
+  if (keep.note && !b.note) return marked(g);   // only a changed one is being kept, by choice
   const seen = new Set(), fits = keep.note ? () => false : PICKS[pick][1], go = new Set();
   // (of files that are the same, one that isn't marked yet is the one that stays)
   for (const f of new Set([keep, ...left, ...g.files])) { if (f !== keep && (seen.has(f.variant) || fits(f, keep))) go.add(f); seen.add(f.variant); }
@@ -149,7 +153,7 @@ function wanted(g, pick) {
 function openResults(r) {
   groups = r.groups; whole = r.folders; scanNo++; out.clear(); index(); showing = 'all'; opened = null;
   // Byte-for-byte copies are safe to mark straight away. The rest wait for a person to look.
-  for (const g of groups) for (const f of wanted(g, 'exact')) out.add(f.id);
+  for (const g of groups) for (const f of wanted(g, 'exact')) out.add(f);
   checked = `${many(r.totals.photos, 'photo')} and ${many(r.totals.videos, 'video')} checked`;
   notices(r.skipped); show('results'); refresh();
 }
@@ -168,7 +172,7 @@ function refresh() {
   visible = groups.filter(FITS[showing]); drawn = 0; $('list').replaceChildren(); $('list').className = view; pressed('views', 'view', view);
   if (!visible.includes(opened)) opened = null;
   const spare = groups.flatMap(extras), changed = groups.reduce((n, g) => n + g.files.filter((f) => f.note).length, 0);
-  $('sum').textContent = spare.length ? `${many(spare.length, 'extra copy', 'extra copies')}, ${size(spare.reduce((n, f) => n + f.size, 0))}` : groups.length ? 'No plain copies left' : 'No duplicates';
+  $('sum').textContent = spare.length ? `${many(spare.length, 'extra copy', 'extra copies')}, ${bulk(spare)}` : groups.length ? 'No plain copies left' : 'No duplicates';
   $('sum-sub').textContent = checked + (changed ? `, ${many(changed, 'changed version')} found` : '') + (groups.length ? '. Click one to see its copies.' : '.');
   $('filters').hidden = $('views').hidden = !groups.length; pressed('filters', 'show', showing);
   $('filters').querySelector('[data-show=folders]').hidden = !whole.length; $('filters').querySelector('[data-show=changed]').hidden = !changed;
@@ -182,13 +186,13 @@ function drawWhole() {
     const d = el('div', 'folder'), p = el('p'), left = w.total - w.ids.length; d.title = w.dir;
     p.append(el('b', '', base(w.dir)), ` is ${left ? 'nearly all' : 'all'} in ${placeOf(w.where)} too. `, el('span', 'soft', `${num(w.ids.length)} of ${many(w.total, 'file')}, ${size(w.size)}`)); d.append(p);
     if (left) { const o = el('button', 'link', `${num(left)} only here`); o.onclick = () => { $('only-title').textContent = `Only in ${base(w.dir)}`; $('only-list').replaceChildren(...w.only.map((x) => { const li = el('li', '', base(x)); li.title = x; return li; })); $('only').showModal(); }; d.append(o); }
-    const done = w.ids.every((i) => out.has(i)), m = el('button', 'btn', done ? 'Unmark' : `Mark ${many(w.ids.length, 'copy', 'copies')}`);
+    const files = w.ids.map((i) => byId.get(i)), done = files.every((f) => out.has(f)), m = el('button', 'btn', done ? 'Unmark' : `Mark ${many(w.ids.length, 'copy', 'copies')}`);
     m.onclick = () => {
-      const mine = new Set(w.ids), touched = new Set(w.ids.map((i) => byId.get(i).group));
+      const mine = new Set(files), touched = new Set(files.map((f) => f.group));
       for (const g of touched) {
-        const here = g.files.filter((f) => mine.has(f.id)), away = g.files.filter((f) => !f.note && !mine.has(f.id));
-        if (done) here.forEach((f) => out.delete(f.id));
-        else if (away.length) { if (away.every((f) => out.has(f.id))) out.delete(away[0].id); here.forEach((f) => out.add(f.id)); }
+        const here = g.files.filter((f) => mine.has(f)), away = g.files.filter((f) => !f.note && !mine.has(f));
+        if (done) here.forEach((f) => out.delete(f));
+        else if (away.length) { if (away.every((f) => out.has(f))) out.delete(away[0]); here.forEach((f) => out.add(f)); }
         paint(g);
       }
       drawWhole(); tally();
@@ -210,7 +214,6 @@ function nameLine(n) {   // keep the end of long names visible, since that is wh
 }
 const act = (text, fn) => { const b = el('button', 'link', text); b.onclick = fn; return b; };
 const picture = (f) => { const i = el('img'); i.loading = 'lazy'; i.alt = ''; i.src = `small/${f.id}?v=${scanNo}`; i.onerror = () => i.replaceWith('No preview'); return i; };
-const best = (g) => g.files.find((f) => !f.note) || g.files[0];
 // What a group's other files are, in a few words: "3 copies", "2 copies, 1 changed".
 function others(g) {
   const plain = extras(g).length, changed = g.files.length - 1 - plain;
@@ -226,10 +229,10 @@ function drawCard(g) {
 }
 function paintCard(g, c = document.querySelector(`[data-c="${g.id}"]`)) {
   if (!c) return;
-  const marked = g.files.filter((f) => out.has(f.id)), b = c.querySelector('.cover');
+  const going = marked(g), b = c.querySelector('.cover');
   c.classList.toggle('open', opened === g); b.setAttribute('aria-expanded', opened === g);
-  c.querySelector('.frees').textContent = marked.length ? `${num(marked.length)} marked, ${size(marked.reduce((n, f) => n + f.size, 0))}` : '';
-  b.setAttribute('aria-label', `${best(g).name}, ${others(g)}${marked.length ? `, ${num(marked.length)} marked` : ''}`);
+  c.querySelector('.frees').textContent = going.length ? `${num(going.length)} marked, ${bulk(going)}` : '';
+  b.setAttribute('aria-label', `${best(g).name}, ${others(g)}${going.length ? `, ${num(going.length)} marked` : ''}`);
 }
 function openGroup(g) {
   const was = opened; opened = g;
@@ -246,8 +249,8 @@ function drawGroup(g) {
   const s = el('section', 'group'), h = el('header'); s.dataset.g = g.id;
   h.append(el('p', 'free'), el('p', 'caution'));
   // (everything else goes, changed versions too: they're all in view here, and a person asked)
-  h.append(act('Keep only the best', () => { g.files.forEach((f) => (f === best(g) ? out.delete(f.id) : out.add(f.id))); paint(g); tally(); }));
-  h.append(act('Keep all', () => { g.files.forEach((f) => out.delete(f.id)); paint(g); tally(); }));
+  h.append(act('Keep only the best', () => { mark(g, g.files.filter((f) => f !== best(g))); tally(); }));
+  h.append(act('Keep all', () => { mark(g, []); tally(); }));
   const strip = el('div', 'strip');
   g.files.forEach((f) => {
     const d = el('div', 'shot'); d.dataset.f = f.id;
@@ -264,46 +267,46 @@ function drawGroup(g) {
   s.append(h, strip); paint(g, s); return s;
 }
 function toggle(f) {
-  if (out.has(f.id)) out.delete(f.id);
+  if (out.has(f)) out.delete(f);
   else {
-    const left = f.group.files.filter((x) => !out.has(x.id));
+    const left = f.group.files.filter((x) => !out.has(x));
     // Marking the last one kept would lose the picture, so keep the best of the others in its place.
-    if (left.length === 1) out.delete(f.group.files.find((x) => x !== f).id);
-    out.add(f.id);
+    if (left.length === 1) out.delete(f.group.files.find((x) => x !== f));
+    out.add(f);
   }
   paint(f.group); tally();
 }
 // Only a smaller copy, or only a part or a changed version, is left of something better.
 const honest = (g) => g.files.filter((f) => !f.note.startsWith('Enlarged'));
 const losesQuality = (g) => {
-  const kept = g.files.filter((f) => !out.has(f.id));
+  const kept = g.files.filter((f) => !out.has(f));
   if (kept.includes(best(g))) return false;
   return (g.files.some((f) => !f.note) && !kept.some((f) => !f.note)) || Math.max(...kept.map(pixels)) < 0.98 * Math.max(...honest(g).filter((f) => f.kind === kept[0].kind).map(pixels));
 };
 // Something marked shows more than the best copy does, and nothing like it is staying.
-const losesMore = (g) => g.files.some((f) => f.more && out.has(f.id) && !g.files.some((x) => x.variant === f.variant && !out.has(x.id)));
+const losesMore = (g) => g.files.some((f) => f.more && out.has(f) && !g.files.some((x) => x.variant === f.variant && !out.has(x)));
 function paint(g, s = document.querySelector(`[data-g="${g.id}"]`)) {
   paintCard(g);
   if (!s) return;
   for (const f of g.files) {
-    const d = s.querySelector(`[data-f="${f.id}"]`), o = out.has(f.id); d.classList.toggle('out', o);
+    const d = s.querySelector(`[data-f="${f.id}"]`), o = out.has(f); d.classList.toggle('out', o);
     const x = d.querySelector('.mark'); x.setAttribute('aria-pressed', o); x.title = o ? 'Keep' : 'Mark for removal'; x.setAttribute('aria-label', `${x.title}: ${f.name}`);
   }
-  const free = g.files.filter((f) => out.has(f.id)).reduce((n, f) => n + f.size, 0), n = g.files.length;
-  s.querySelector('.free').textContent = `${n} ${g.match === 'exact' ? 'exact copies' : g.match === 'similar' ? 'copies' : 'versions'}${free ? `, frees ${size(free)}` : ''}${g.say ? `. ${g.say}.` : ''}`;
-  s.querySelector('.caution').textContent = !losesQuality(g) ? (losesMore(g) ? 'One you’re removing shows more than the best copy' : '') : g.files.some((f) => !f.note && !out.has(f.id)) ? 'You’re keeping a smaller version' : 'You’re keeping only a changed version';
+  const going = marked(g), n = g.files.length;
+  s.querySelector('.free').textContent = `${n} ${g.match === 'exact' ? 'exact copies' : g.match === 'similar' ? 'copies' : 'versions'}${going.length ? `, frees ${bulk(going)}` : ''}${g.say ? `. ${g.say}.` : ''}`;
+  s.querySelector('.caution').textContent = !losesQuality(g) ? (losesMore(g) ? 'One you’re removing shows more than the best copy' : '') : g.files.some((f) => !f.note && !out.has(f)) ? 'You’re keeping a smaller version' : 'You’re keeping only a changed version';
 }
 function tally() {
-  const list = [...out].map((id) => byId.get(id));
+  const list = [...out];
   $('tray').hidden = !list.length || $('results').hidden;
-  $('tray-text').textContent = `${many(list.length, 'file')} marked, ${size(list.reduce((n, f) => n + f.size, 0))}`; $('remove').textContent = `Move to ${bin()}`;
+  $('tray-text').textContent = `${many(list.length, 'file')} marked, ${bulk(list)}`; $('remove').textContent = `Move to ${bin()}`;
   drawPicks();
 }
 function drawPicks() {
-  const now = visible.reduce((n, g) => n + g.files.filter((f) => out.has(f.id)).length, 0), would = {}, on = {};
+  const now = visible.reduce((n, g) => n + marked(g).length, 0), would = {}, on = {};
   for (const p in PICKS) {
     const all = visible.map((g) => wanted(g, p)); would[p] = all.reduce((n, l) => n + l.length, 0);
-    on[p] = now > 0 && would[p] === now && all.every((l) => l.every((f) => out.has(f.id)));
+    on[p] = now > 0 && would[p] === now && all.every((l) => l.every((f) => out.has(f)));
   }
   const offered = { exact: would.exact && would.exact < would.copies, copies: would.copies, changed: would.changed > would.copies };
   for (const b of $('picks').querySelectorAll('button')) {
@@ -315,7 +318,7 @@ function drawPicks() {
 $('picks').onclick = (e) => {
   const b = e.target.closest('button'); if (!b) return;
   const off = b.getAttribute('aria-pressed') === 'true';
-  for (const g of visible) { const want = off ? [] : wanted(g, b.dataset.pick); g.files.forEach((f) => out.delete(f.id)); want.forEach((f) => out.add(f.id)); paint(g); }
+  for (const g of visible) mark(g, off ? [] : wanted(g, b.dataset.pick));
   drawWhole(); tally();
 };
 $('clear').onclick = () => { out.clear(); for (const g of visible) paint(g); drawWhole(); tally(); };
@@ -355,16 +358,16 @@ function side(img, cap, f) {
   const src = `large/${f.id}?v=${scanNo}`; if (img.getAttribute('src') !== src) img.src = src;
   img.alt = f.name;
   const line = el('p', 'line', [facts(f), dated(f), placeOf(f.dir)].join(', ')); line.title = f.dir;
-  const acts = el('div', 'acts'); acts.append(act(out.has(f.id) ? 'Keep' : 'Mark for removal', () => { toggle(f); drawViewer(); }), act(f.kind === 'video' ? 'Open in player' : 'Open', () => ask('open', f.id)));
+  const acts = el('div', 'acts'); acts.append(act(out.has(f) ? 'Keep' : 'Mark for removal', () => { toggle(f); drawViewer(); }), act(f.kind === 'video' ? 'Open in player' : 'Open', () => ask('open', f.id)));
   const what = f === best(vg) ? 'Best copy' : f.note || f.from;
   cap.replaceChildren(el('b', '', f.name), line); if (what) cap.append(el('p', 'line what', what)); cap.append(acts);
-  cap.closest('figure').classList.toggle('out', out.has(f.id));
+  cap.closest('figure').classList.toggle('out', out.has(f));
 }
 async function drawViewer() {
   const [a, b] = picked, mine = ++turn, same = b && a.variant === b.variant, able = b && !same && a.kind === b.kind;
   if (!b) endFilm($('vb').parentElement);
   $('second').hidden = !b; $('panes').classList.toggle('one', !b); side($('va'), $('ca'), a); if (b) side($('vb'), $('cb'), b);
-  for (const t of $('v-strip').children) { const f = byId.get(t.dataset.v); t.setAttribute('aria-pressed', picked.includes(f)); t.classList.toggle('out', out.has(f.id)); }
+  for (const t of $('v-strip').children) { const f = byId.get(t.dataset.v); t.setAttribute('aria-pressed', picked.includes(f)); t.classList.toggle('out', out.has(f)); }
   $('v-diff').hidden = !able; $('v-diff').setAttribute('aria-pressed', diff);
   $('v-words').textContent = !b ? 'Click another one below to compare them.' : same ? 'Identical, byte for byte.' : diff && able ? 'Comparing…' : '';
   if (!diff || !able) return;
@@ -386,12 +389,12 @@ for (const p of document.querySelectorAll('.pic')) {   // press and hold to look
 
 // ---- removing ----
 $('remove').onclick = async () => {
-  const list = [...out].map((id) => byId.get(id)), worse = groups.filter(losesQuality).length, changed = list.filter((f) => f.note).length;
+  const list = [...out], worse = groups.filter(losesQuality).length, changed = list.filter((f) => f.note).length;
   $('confirm-title').textContent = `Move ${many(list.length, 'file')} to the ${bin()}?`;
-  $('confirm-text').textContent = `Frees ${size(list.reduce((n, f) => n + f.size, 0))} once the ${bin()} is emptied. At least one from every group stays.${changed ? ` ${changed === list.length ? (changed === 1 ? 'It’s a changed version' : 'All are changed versions') : `${num(changed)} of the files ${changed === 1 ? 'is a changed version' : 'are changed versions'}`}, such as a crop, an edit or a clip.` : ''}`;
+  $('confirm-text').textContent = `Frees ${bulk(list)} once the ${bin()} is emptied. At least one from every group stays.${changed ? ` ${changed === list.length ? (changed === 1 ? 'It’s a changed version' : 'All are changed versions') : `${num(changed)} of the files ${changed === 1 ? 'is a changed version' : 'are changed versions'}`}, such as a crop, an edit or a clip.` : ''}`;
   $('confirm-warn').hidden = !worse; $('confirm-warn').textContent = worse ? `In ${many(worse, 'group')}, you’re removing the best version and keeping a smaller or changed one.` : '';
   $('confirm-yes').textContent = `Move to ${bin()}`; $('confirm-yes').disabled = $('confirm-no').disabled = false;
-  const n = await ask('rescuable', [...out]);
+  const n = await ask('rescuable', list.map((f) => f.id));
   $('rescue-row').hidden = !n; $('rescue').checked = false;
   $('rescue-text').textContent = `Save the date or place first. ${n === 1 ? 'A photo you’re keeping lacks' : `${num(n)} photos you’re keeping lack`} one that only a marked copy has. ${n === 1 ? 'It gets' : 'They get'} it added, and the unchanged file goes to the ${bin()} too.`;
   $('confirm').showModal();
@@ -401,7 +404,7 @@ $('confirm').addEventListener('cancel', (e) => { if ($('confirm-yes').disabled) 
 $('confirm-yes').onclick = async () => {
   $('confirm-yes').disabled = $('confirm-no').disabled = true;
   let r;
-  try { r = await job(await ask('remove', [...out], !$('rescue-row').hidden && $('rescue').checked), (p) => { $('confirm-yes').textContent = `Moving ${num(p.done)} of ${num(p.total)}`; }); }
+  try { r = await job(await ask('remove', [...out].map((f) => f.id), !$('rescue-row').hidden && $('rescue').checked), (p) => { $('confirm-yes').textContent = `Moving ${num(p.done)} of ${num(p.total)}`; }); }
   catch (e) { r = { moved: [], failed: [{ name: 'Doubles stopped before finishing', why: e.message }], freed: 0, rescued: 0 }; }
   $('confirm').close();
   const gone = new Set(r.moved);

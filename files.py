@@ -7,6 +7,8 @@ import os
 import re
 import stat
 import sys
+import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,6 +50,25 @@ class File:
     hash: str = ""
     bad: bool = False
     info: dict[str, Any] = field(default_factory=dict[str, Any])
+
+
+class Recent:
+    """The last few things made, so they needn't be made again."""
+
+    def __init__(self, most: int) -> None:
+        self.most, self.held, self.lock = most, OrderedDict[Any, Any](), threading.Lock()
+
+    def __call__(self, key: Any, make: Callable[[], Any]) -> Any:
+        with self.lock:
+            if key in self.held:
+                self.held.move_to_end(key)
+                return self.held[key]
+        made = make()  # (two at once may both make it, which costs less than waiting)
+        with self.lock:
+            self.held[key] = made
+            if len(self.held) > self.most:
+                self.held.popitem(last=False)
+        return made
 
 
 def kind_of(name: str) -> tuple[str, str]:
