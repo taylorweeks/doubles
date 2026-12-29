@@ -42,7 +42,7 @@ for g in r["groups"]:
         wrong.append("+".join(sorted(bases)) + ": " + "; ".join(f["note"] for f in g["files"] if f["note"]))
 first = [n for n in note if ("__orig" in n and note[n]) or ("REL-" in n and not note[n] and "blackwhite" not in n and "filter" not in n)]
 print("not taken for what they are:", first or "none")
-SAID = {"crop": "Cropped", "smallcrop": "Cropped", "straightened": "Cropped", "enlargedcrop": "Cropped", "stretched": "Cropped", "screenshot": "A screenshot", "collage": "A screenshot", "print": "A photo of"}
+SAID = {"crop": "Cropped", "mirroredcrop": "Mirrored and cropped", "mirroredfilter": "Mirrored and edited", "smallcrop": "Cropped", "straightened": "Cropped", "enlargedcrop": "Cropped", "stretched": "Cropped", "screenshot": "A screenshot", "collage": "A screenshot", "print": "A photo of"}
 odd = [f"{n}: {t}" for n, t in note.items() if (w := SAID.get(n.rsplit(".", 1)[0].split("REL-")[-1])) and t and not t.startswith(w)]
 print("said wrongly:", odd or "none")
 for k, (ok, of, missed) in kinds.items():

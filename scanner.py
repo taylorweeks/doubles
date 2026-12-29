@@ -77,6 +77,7 @@ class Item:
         self.peek: Any = None
         self.stars: Any = None  # a deep search's
         self.hidden = b""
+        self.flip = False  # seen in a mirror (only while deep.py compares it)
         self.way = 0  # how it's turned beside the best copy (match.TURNS)
         self.note = ""  # how it's more, or less, than a plain copy
         self.say = ""  # something about its whole group
@@ -409,9 +410,9 @@ class Scan:
         for n in {x.parent for x in links if x.span}:
             if deep.whole_of(links, groups[n][0].info["dur"], n):
                 groups[n][0].say = "The clips together make up the whole longer video"
-        for child, (_, note) in belongs.items():
+        for child in belongs:
             for it in groups[child]:
-                it.note = note
+                it.note = deep.facing(child, belongs)
         whole: dict[int, list[Item]] = {}
         for n in sorted(range(len(groups)), key=lambda n: n in belongs):
             top = n

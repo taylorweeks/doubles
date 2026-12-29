@@ -106,6 +106,9 @@ for i, (n, clean) in enumerate(pics.items()):
     a = np.asarray(o) / 255.0
     save(Image.fromarray((255 * a**0.75 * np.array([1, 0.94, 0.82])).astype(np.uint8)), "REL-filter")
     save(o.convert("L").convert("RGB"), "REL-blackwhite")
+    cut(o, 0.15, 0.1, 0.8, 0.85).transpose(Image.Transpose.FLIP_LEFT_RIGHT).save(out / f"{n}__REL-mirroredcrop.jpg", quality=80)
+    f = Image.fromarray((255 * a**1.3 * np.array([0.85, 0.95, 1])).astype(np.uint8)).transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    save(f, "REL-mirroredfilter")
     # what people do to a crop: blur it, enlarge it, stretch it. These still have the camera's name, the first photo doesn't
     mine = exif(f"2023:01:{i + 1:02d} 10:00:00")
     c = cut(o, 0.3, 0.2, 0.85, 0.75)
@@ -127,6 +130,7 @@ for i, (n, clean) in enumerate(pics.items()):
     save(photographed(o, 1.0 if i % 2 else 1.6), "REL-print", 85)
     save(hand(clean, 0.012, 0.006), "NEGnextshot", 92)
     save(cut(hand(clean, 0.01, 0.008), 0.08, 0.08, 0.9, 0.9), "NEGnextshotcloser", 92)
+    save(Image.open(out / f"{n}__NEGnextshotcloser.jpg").transpose(Image.Transpose.FLIP_LEFT_RIGHT), "NEGnextshotmirrored", 92)
     if i < 6:  # a tripod: two shots that differ in nothing but grain, or in what the camera wrote down
         clean = scene(900 + i, 1400, 1000)
         g = expose(clean, 3.5)

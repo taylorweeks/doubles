@@ -3,6 +3,7 @@ to another, with what it is in words. None of them is a plain duplicate, so none
 
 from __future__ import annotations
 
+import copy
 import itertools
 import math
 import threading
@@ -28,6 +29,7 @@ STILL = (3.5, 9.0)
 FINER = 1.3  # how much more detail than that an original has (stars.finer)
 COLLAGE = "A screenshot or collage with this photo in it"
 OVERLAPS = "Overlaps the longer video"
+MIRRORED = {"Cropped": "Mirrored and cropped", "Cropped and tilted": "Mirrored, cropped and tilted", "Cropped and stretched": "Mirrored, cropped and stretched", "Edited version": "Mirrored and edited"}
 FRAMED = 1.6  # past this, a picture found inside another has an edge around it (stars.framed)
 CLOSELY = 1200.0  # seconds of videos with sound that are still watched closely, when there are silent ones
 
@@ -52,7 +54,7 @@ class Deep:
         self.scan, self.groups = scan, groups
         self.links: list[Link] = []
         self.lock = threading.Lock()
-        self.lately: OrderedDict[int, Any] = OrderedDict()
+        self.lately: OrderedDict[str, Any] = OrderedDict()
 
     def run(self) -> list[Link]:
         lead = [(n, g[0]) for n, g in enumerate(self.groups)]
@@ -72,15 +74,21 @@ class Deep:
     def near(self, it: Item) -> Any:
         """A photo in grey, big enough to lay another over it. The last few are kept."""
         with self.lock:
-            if id(it) in self.lately:
-                self.lately.move_to_end(id(it))
-                return self.lately[id(it)]
-        got = media.read_photo(it.rep.path, stars.SIDE)[2]
+            got = self.lately.get(it.rep.path)
+        if got is None:
+            got = media.read_photo(it.rep.path, stars.SIDE)[2]
         with self.lock:
-            self.lately[id(it)] = got
+            self.lately[it.rep.path] = got
+            self.lately.move_to_end(it.rep.path)
             while len(self.lately) > 200:
                 self.lately.popitem(last=False)
-        return got
+        return np.ascontiguousarray(got[:, ::-1]) if it.flip else got
+
+    @staticmethod
+    def nearer(it: Item) -> Any:
+        """The same, twice as big."""
+        got = media.read_photo(it.rep.path, 2 * stars.SIDE)[2]
+        return np.ascontiguousarray(got[:, ::-1]) if it.flip else got
 
     # ---- crops, tilts, screenshots, collages and filters ----
     def parts(self, photos: list[tuple[int, Item]]) -> None:
@@ -89,7 +97,7 @@ class Deep:
         pairs = stars.candidates([it.stars for _, it in photos])  # (in that order too)
         family, joined = list(range(len(self.groups))), set[int]()
 
-        number = {id(it): n for n, it in photos}
+        number = {it.rep.path: n for n, it in photos}
 
         def head(n: int) -> int:
             while family[n] != n:
@@ -111,7 +119,7 @@ class Deep:
                 return True
             # b is bigger than a shows it. Either it was enlarged, or a holds a small copy whose edges can't be told
             # (black on black, or one texture on another). An enlarged one has no more detail for its size.
-            big, small = media.read_photo(a.rep.path, 2 * stars.SIDE)[2], media.read_photo(b.rep.path, 2 * stars.SIDE)[2]
+            big, small = self.nearer(a), self.nearer(b)
             up = np.diag([big.shape[1] / wide, big.shape[0] / stars.fitted(a.info)[1], 1]) @ move @ np.diag([w / small.shape[1], h / small.shape[0], 1])
             return stars.finer(big, small, up) < FINER
 
@@ -125,7 +133,7 @@ class Deep:
                     if how[0] >= FLAT[0] and how[1] >= FLAT[1]:
                         if cut_out(a, b, p[0]):
                             return [not swapped, "Cropped and stretched" if stars.bent(p[0], size(b.info)) else "Cropped", p[1]]
-                        if p[3] > 0.1 and number[id(b)] not in joined:  # (of an original, not of a crop)
+                        if p[3] > 0.1 and number[b.rep.path] not in joined:  # (of an original, not of a crop)
                             return [swapped, "A photo of a print or a screen", p[1]]
                 a, b, two = b, a, two[::-1]
             return None
@@ -142,7 +150,7 @@ class Deep:
                     return ""
             how_far = stars.laid_over(self.near(a), self.near(b), p)
             if p.covers >= 0.9:  # the same view: a changed copy, or another shot that happens to line up
-                if not match.within(how_far, EDIT) or not self.scan.one_shot(a, b):
+                if not match.within(how_far, EDIT) or not (a.flip or b.flip or self.scan.one_shot(a, b)):
                     return ""
                 return [(match.rank(a.rep) < match.rank(b.rep)) != swapped, "Edited version", p.points]
             if not match.within(how_far, PART):
@@ -151,13 +159,19 @@ class Deep:
                 return [not swapped, "Cropped" if abs(p.turn) < 1 else "Cropped and tilted", p.points]
             return [swapped, COLLAGE, p.points]
 
-        def look(pair: tuple[int, int], always: bool = False) -> None:
+        def compare_mirrored(a: Item, b: Item) -> Any:
+            b = copy.copy(b)
+            b.stars, b.flip = stars.mirrored(b.stars, stars.fitted(b.info)[0]), True
+            said = compare(a, b)
+            return [said[0], MIRRORED.get(said[1], said[1]), said[2]] if said else ""
+
+        def look(pair: tuple[int, int], always: bool = False, mirror: bool = False) -> None:
             (na, a), (nb, b) = photos[pair[0]], photos[pair[1]]
-            if head(na) == head(nb) and not always:  # already known to belong together: no need to look at every two of them
+            if (before_mirrors[na] == before_mirrors[nb] if mirror else head(na) == head(nb)) and not always:  # already known to belong together: no need to look at every two of them
                 return
             if match.other_shot(a.info, b.info) or a.info["pages"] != b.info["pages"]:
                 return
-            if said := self.scan.pair("part 2", a, b, lambda: compare(a, b)):
+            if said := self.scan.pair("mirror", a, b, lambda: compare_mirrored(a, b)) if mirror else self.scan.pair("part 2", a, b, lambda: compare(a, b)):
                 self.add(*((nb, na) if said[0] else (na, nb)), said[1], said[2])
                 with self.lock:  # (a collage of four photos doesn't make them one family: a child joins its first parent's)
                     child = nb if said[0] else na
@@ -181,6 +195,10 @@ class Deep:
             look((first, second), True)
             if len(self.links) == before and shared[two] >= 2 and not match.other_shot(photos[first][1].info, photos[second][1].info):
                 self.add(photos[second][0], photos[first][0], "Edited version", 1.0)
+        # What isn't together by now may be, across a mirror. (Each is compared with all of the other family, not only the
+        # first to match, so a mirrored crop is said to be from the original and not from another mirrored copy.)
+        before_mirrors = [head(n) for n in range(len(family))]
+        self.scan.each("mirrors", stars.in_a_mirror([it.stars for _, it in photos]), lambda pair: look(pair, mirror=True), max(2, self.scan.cpus))
 
     # ---- the preview hidden inside an edited photo ----
     def hidden(self, photos: list[tuple[int, Item]]) -> None:
@@ -368,6 +386,18 @@ def whole_of(links: list[Link], dur: float, parent: int) -> bool:
 def holds_more(note: str) -> bool:
     """Whether a file with this note shows something that the one it goes with doesn't."""
     return note == COLLAGE or note.startswith(OVERLAPS)
+
+
+def facing(child: int, belongs: dict[int, tuple[int, str]]) -> str:
+    """What a file is beside the best copy, at the top of its family: a crop of a mirrored copy is mirrored too, and a
+    mirrored crop of one isn't."""
+    plain = {v: k for k, v in MIRRORED.items()}
+    note = belongs[child][1]
+    base, turns = plain.get(note, note), 0
+    while child in belongs:
+        child, said = belongs[child]
+        turns += said in plain
+    return MIRRORED.get(base, base) if turns % 2 else base
 
 
 def settle(links: list[Link]) -> dict[int, tuple[int, str]]:

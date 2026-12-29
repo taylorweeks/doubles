@@ -97,6 +97,7 @@ const PHASES = {
   frames: ['Looking inside videos of the same length', (p) => `${num(p.done)} of ${many(p.total, 'video')}`],
   closer: ['Looking closer at the matches', (p) => `${num(p.done)} of ${num(p.total)}`],
   parts: ['Looking for crops and edits', (p) => `${num(p.done)} of ${num(p.total)} possible matches checked`],
+  mirrors: ['Looking for mirrored crops and edits', (p) => `${num(p.done)} of ${num(p.total)} possible matches checked`],
   sound: ['Listening to your videos', (p) => `${num(p.done)} of ${many(p.total, 'video')}`],
   rhythm: ['Watching your videos', (p) => `${num(p.done)} of ${many(p.total, 'video')}`],
   clips: ['Looking for clips from longer videos', (p) => `${num(p.done)} of ${num(p.total)} possible matches checked`],

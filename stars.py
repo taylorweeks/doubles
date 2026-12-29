@@ -64,9 +64,28 @@ def find(gray: Any, side: int = FIND) -> Stars:
     return Stars((np.array([p.pt for p in keep], np.float32) + 0.5) * np.float32(f) - np.float32(0.5), np.packbits(bits, axis=1).view(np.uint64))
 
 
-def candidates(maps: list[Stars]) -> list[tuple[int, int]]:
+# A point's surroundings are described by 4x4 cells of 8 directions each. In a mirror the cells swap sides and the
+# directions run the other way round: the same bits in another order, so a mirrored photo needn't be looked at again.
+MIRROR = np.arange(128).reshape(4, 4, 8)[::-1][:, :, -np.arange(8) % 8].ravel()
+
+
+def mirrored(s: Stars, width: int) -> Stars:
+    """The points a picture this wide would have, seen in a mirror."""
+    bits = np.unpackbits(np.ascontiguousarray(s.look).view(np.uint8).reshape(-1, 16), axis=1)[:, MIRROR]
+    return Stars(np.stack([width - 1 - s.at[:, 0], s.at[:, 1]], axis=1), np.ascontiguousarray(np.packbits(bits, axis=1)).view(np.uint64))
+
+
+def in_a_mirror(maps: list[Stars]) -> list[tuple[int, int]]:
+    """As candidates, but pairs where one picture shares points with the other one's mirror image."""
+    most = POINTS if len(maps) * POINTS < 1_000_000 else POINTS // 2  # (the strongest will do, in a big library)
+    plain = [Stars(m.at[:most], m.look[:most]) for m in maps]
+    return candidates(plain + [mirrored(m, 0) for m in plain], len(maps))
+
+
+def candidates(maps: list[Stars], facing: int = 0) -> list[tuple[int, int]]:
     """Pairs of pictures that share points, without comparing every picture with every other: points are sorted by a few
-    of their bits, so those that look alike end up next to each other."""
+    of their bits, so those that look alike end up next to each other. With `facing`, the maps from that one on are the
+    first ones' mirror images, and only pairs across the mirror count."""
     total = sum(len(m.look) for m in maps)
     if not total or len(maps) < 2:
         return []
@@ -86,8 +105,10 @@ def candidates(maps: list[Stars]) -> list[tuple[int, int]]:
             if not len(hit):
                 break
             a, b = o[hit], o[hit + step]
-            other = a != b
+            other = ((a < facing) != (b < facing)) & (a % facing != b % facing) if facing else a != b
             a, b = a[other], b[other]
+            if facing:
+                a, b = a % facing, b % facing
             pairs.append(np.minimum(a, b) * len(maps) + np.maximum(a, b))
     if not pairs:
         return []

@@ -29,7 +29,8 @@ only in iCloud or OneDrive, and drives without a Recycle Bin. Camera RAW files a
 **Edited** also finds files that hold part of another, or a changed version of it. It says what each one is, and never
 marks them by itself:
 
-- **Star maps** match a photo's most distinctive points, so crops, tilts, filters, screenshots and collages are found.
+- **Star maps** match a photo's most distinctive points, so crops, tilts, filters, screenshots and collages are found, mirrored
+  or not.
 - **Hidden previews** left inside edited photos lead back to the original.
 - **Sound**, matched as Shazam does, finds a clip in a longer video and says where. The picture has to agree.
 - **Rhythm** (how the picture brightens, darkens and cuts) does the same for silent videos.

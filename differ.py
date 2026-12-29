@@ -44,8 +44,11 @@ def show(a: dict[str, Any], b: dict[str, Any]) -> tuple[bytes, str]:
     pa, pb = _picture(a, t), _picture(b, t)
     if b["way"] != a["way"]:
         pa = np.ascontiguousarray(match.turned(pa, b["way"]))
-    if b["note"].startswith(("Cropped", "A screenshot", "A photo of", "The same video, cropped")):
-        return _where(pa, pb)
+    facing = [f["note"].startswith("Mirrored") and not f["way"] for f in (a, b)]
+    if any("ropped" in n or n.startswith(("A screenshot", "A photo of")) for n in (a["note"], b["note"])):
+        return _where(pa, pb, facing[0] != facing[1])
+    if facing[0] != facing[1]:
+        pa = np.ascontiguousarray(pa[:, ::-1])
     h, w = min(pa.shape[0], pb.shape[0]), min(pa.shape[1], pb.shape[1])
     x, y = (cv2.resize(p, (w, h), interpolation=cv2.INTER_AREA) for p in (pa, pb))
     fx, fy = (cv2.GaussianBlur(p.astype(np.float32), (0, 0), 1.2) for p in (x, y))
@@ -62,10 +65,13 @@ def show(a: dict[str, Any], b: dict[str, Any]) -> tuple[bytes, str]:
     return out, f"About {max(1, round(part * 100))}% of the picture looks different, shown in red." + size
 
 
-def _where(a: Any, b: Any) -> tuple[bytes, str]:
+def _where(a: Any, b: Any, mirror: bool) -> tuple[bytes, str]:
     """Which part of one is in the other: the rest of it is faded."""
     ga, gb = (stars.fit(cv2.cvtColor(p, cv2.COLOR_RGB2GRAY)) for p in (a, b))
     sa, sb = stars.find(ga), stars.find(gb)
+    if mirror:  # (b's points move, so where they're found in a is right as it is)
+        sb, gb = stars.mirrored(sb, gb.shape[1]), np.ascontiguousarray(gb[:, ::-1])
+        b = np.ascontiguousarray(b[:, ::-1])
     options = []
     for big, g, sg, h, sh in ((a, ga, sa, gb, sb), (b, gb, sb, ga, sa)):
         if p := stars.tilted(stars.partners(sg, sh), g.shape[::-1], h.shape[::-1]):
