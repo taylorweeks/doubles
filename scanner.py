@@ -26,6 +26,8 @@ import origin
 import stars
 from files import Cancelled, File
 
+SAVE = 5.0  # seconds between saving what's been worked out, so closing the app in a long scan loses next to nothing
+OLD = ("part", "part 2", "mirror")  # checks that work differently now: their answers are of no use
 KEEP_BYTES = 256_000_000  # memory for detailed pixels, so most photos are opened only once
 Report = Callable[..., None]
 
@@ -43,11 +45,16 @@ class Memory:
             if path:
                 path.unlink(missing_ok=True)
             self._open(path)
-        self.lock = threading.Lock()
+        self.lock, self.saved = threading.Lock(), time.monotonic()
 
     def _open(self, path: Path | None) -> None:
         self.db = sqlite3.connect(str(path) if path else ":memory:", check_same_thread=False)
         self.db.execute("CREATE TABLE IF NOT EXISTS known2 (path TEXT, what TEXT, size INT, mtime INT, info TEXT, data BLOB, PRIMARY KEY (path, what))")
+        if self.db.execute("PRAGMA user_version").fetchone()[0] < 1:
+            self.db.execute("DROP TABLE IF EXISTS known")
+            self.db.executemany("DELETE FROM known2 WHERE what LIKE ? || '|%'", [(o,) for o in OLD])
+            self.db.execute("PRAGMA user_version = 1")
+            self.db.commit()
 
     def get(self, f: File, what: str) -> tuple[Any, bytes] | None:
         with self.lock:
@@ -57,6 +64,9 @@ class Memory:
     def put(self, f: File, what: str, info: Any, data: bytes = b"") -> None:
         with self.lock:
             self.db.execute("REPLACE INTO known2 VALUES (?,?,?,?,?,?)", (f.path, what, f.size, f.mtime, json.dumps(info), data))
+            if time.monotonic() - self.saved > SAVE:
+                self.db.commit()
+                self.saved = time.monotonic()
 
     def value(self, f: File, what: str, make: Callable[[], Any]) -> Any:
         """Something about a file: remembered, or else worked out now and kept."""
@@ -78,6 +88,10 @@ class Memory:
         with self.lock:
             self.db.commit()
 
+    def close(self) -> None:
+        self.save()
+        self.db.close()
+
 
 class Item:
     """One distinct content: ten identical copies are looked at once, through the first of them."""
@@ -89,6 +103,7 @@ class Item:
         self.info: dict[str, Any] = {}
         self.sig: dict[str, Any] = {}
         self.gray: Any = None
+        self.detailed = False  # its gray is remembered
         self.frames: Any = None
         self.peek: Any = None
         self.stars: Any = None  # a deep search's
@@ -285,12 +300,14 @@ class Scan:
 
     def detail(self, it: Item) -> Any:
         """A photo's grey 128x128 pixels, kept between scans for the few that look like another."""
-        if it.gray is None:
+        if not it.detailed:
             if known := self.memory.get(it.rep, "gray"):
                 n = math.isqrt(len(known[1]))
-                return np.frombuffer(known[1], np.uint8).reshape(n, n)
-            it.gray = match.gray(media.read_photo(it.rep.path)[1])
-        self.memory.put(it.rep, "gray", None, it.gray.tobytes())
+                it.gray = np.frombuffer(known[1], np.uint8).reshape(n, n)
+            else:
+                it.gray = match.gray(media.read_photo(it.rep.path)[1]) if it.gray is None else it.gray
+                self.memory.put(it.rep, "gray", None, it.gray.tobytes())
+            it.detailed = True
         return it.gray
 
     # ---- look-alikes ----
@@ -325,7 +342,7 @@ class Scan:
             except (OSError, ValueError):
                 return False
             for way, mine in enumerate(a.sig["ways"]):
-                if (mine ^ b.sig["ph"]).bit_count() <= match.HASH and match.chroma(match.turned(a.sig["c8"], way), b.sig["c8"]) <= match.CHROMA \
+                if (mine ^ b.sig["ph"]).bit_count() <= match.HASH and match.same_colours(match.turned(a.sig["c8"], way), b.sig["c8"]) \
                         and match.same_photo(match.turned(ga, way), gb, side):  # fmt: skip
                     b.way = way
                     return True
@@ -357,16 +374,12 @@ class Scan:
     def pair(self, what: str, a: Item, b: Item, work: Callable[[], Any]) -> Any:
         """The answer about two files, remembered between scans."""
         what = f"{what}|{b.rep.path}|{b.rep.size}|{b.rep.mtime}"
-
-        def careful() -> Any:
-            try:
-                return work() or ""
-            except Cancelled:
-                raise
-            except Exception:  # (as in each)
-                return ""
-
-        return self.memory.value(a.rep, what, careful)
+        try:
+            return self.memory.value(a.rep, what, lambda: work() or "")
+        except Cancelled:
+            raise
+        except Exception:  # (as in each; but not remembered, as it may be readable next time)
+            return ""
 
     def one_shot(self, a: Item, b: Item) -> bool:
         """False if the grain shows they're two presses of the shutter."""

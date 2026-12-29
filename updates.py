@@ -63,6 +63,7 @@ class Updater:
         self.state = ""  # "", "downloading", "ready", or "by-hand" when there's one that can't be put in place
         self.newer = ""
         self.staged: Path | None = None
+        self.refused = ""  # one that came down whole but doesn't open here: not worth fetching every hour
         self.lock = threading.Lock()
 
     def start(self) -> None:
@@ -90,7 +91,7 @@ class Updater:
         with self._open(MANIFEST) as r:
             said = json.loads(r.read(100_000))
         new, about = str(said["version"]), said["files"][FILE]
-        if number(new) <= number(self.newer or version()):
+        if number(new) <= number(self.newer or version()) or new == self.refused:
             return
         it = place()
         if it is None:
@@ -107,6 +108,7 @@ class Updater:
             with self.lock:  # (one that was waiting makes way only now, so closing can't put half of this in place)
                 self.staged = None
             clear(staged)
+            self.refused = new
             _unpack(got, staged)
             if hello(staged) != new:
                 raise ValueError("The new version doesn't open")

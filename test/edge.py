@@ -18,6 +18,7 @@ import app as doubles  # noqa: E402
 import files  # noqa: E402
 import selftest  # noqa: E402
 import trash  # noqa: E402
+from files import File  # noqa: E402
 from scanner import Item, Memory, Scan  # noqa: E402
 
 top = Path(os.path.realpath(tempfile.mkdtemp()))
@@ -134,10 +135,10 @@ updates._unpack = lambda got, to: (during.append((u.state, u.newer, u.staged)), 
 u, during, fetched = updates.Updater(top / "data"), [], []
 
 
-def offer(version: str, whole: bool = True) -> None:
+def offer(version: str, whole: bool = True, comes: bool = False) -> None:
     def fetch(to: Path, *_: object) -> None:
         fetched.append((u.state, u.newer, u.staged))
-        if not whole:
+        if not whole and not comes:
             raise ValueError("The download isn't whole")
         to.write_text(version)
 
@@ -150,6 +151,11 @@ def offer(version: str, whole: bool = True) -> None:
 
 
 waits = apps / ".Doubles-new.app"
+updates.hello = lambda it: "doesn't open"  # type: ignore[assignment]
+for _ in range(2):
+    offer("2.0.2", whole=False, comes=True)
+assert len(fetched) == 1 and not u.state and not waits.exists(), "fetched a broken version twice"
+updates.hello, u.refused, fetched[:] = lambda it: it.read_text(), "", []  # type: ignore[assignment]
 offer("2.0.2", whole=False)
 assert (u.state, u.newer, u.staged) == ("", "", None) and fetched == [("downloading", "2.0.2", None)] and not u.finish()
 offer("2.0.2")
@@ -160,6 +166,32 @@ offer("2.0.3")
 assert during[-1] == ("downloading", "2.0.3", None) and u.finish() and not u.finish() and here.read_text() == "2.0.3" and not waits.exists()
 assert set(os.listdir(apps)) == {"Doubles.app", *([".Doubles-old.app"] if sys.platform == "win32" else [])}  # (Windows clears the old one at the next start)
 print("a second update while one waits: ok")
+
+# closing the app: never in the middle of a file, and what a scan has worked out so far is kept
+slow, six = threading.Event(), top / "six"
+six.mkdir()
+for i in range(6):
+    shutil.copyfile(photo, six / f"{i}.jpg")
+trash.move = lambda path: (slow.set(), time.sleep(0.5), os.rename(path, path + ".trashed"))[0]  # type: ignore[assignment]
+got = finish(a.scan([str(six)], "exact"))["groups"][0]["files"]
+a.remove([f["id"] for f in got[1:]])
+assert slow.wait(10)
+a.leave()
+now = sorted(os.listdir(six))
+time.sleep(0.8)
+assert len(now) == 6 and sum(n.endswith(".trashed") for n in now) == 1 and now == sorted(os.listdir(six)), "went on after closing"
+db = top / "kept.db"
+import scanner  # noqa: E402
+
+scanner.SAVE = 0
+one = Memory(db)
+one.put(File(str(photo), "", "", "", "", 1, 1, 0), "quick", "x")
+assert Memory(db).get(File(str(photo), "", "", "", "", 1, 1, 0), "quick") == ("x", b""), "lost if the app closes"
+# something that can't be read just now isn't remembered as no match
+s, ab = Scan(one, lambda **_: None, threading.Event()), [Item(File(str(photo) + n, "", "", "", "", 1, 1, 0)) for n in "ab"]
+assert s.pair("x", *ab, lambda: 1 / 0) == "" and s.pair("x", *ab, lambda: [1]) == [1] == s.pair("x", *ab, lambda: 1 / 0)
+one.close()
+print("closing at a bad moment: ok")
 
 # cancelling
 many = top / "many"

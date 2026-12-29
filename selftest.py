@@ -105,7 +105,7 @@ def steps(window: Any, lib: Path, out: Path, found: dict[str, Any]) -> None:
     found["browser"] = window.evaluate_js("navigator.userAgent")
     shot("1-start")
     window.evaluate_js("document.getElementById('scan').click()")
-    eager = "document.querySelectorAll('#list img').forEach((i) => { i.loading = 'eager'; })"  # (Safari's waits for a scroll)
+    eager = "document.querySelectorAll('#list img').forEach((i) => { if (!i.src) i.src = i.dataset.src; })"  # (without waiting for a scroll)
     drawn = "[...document.querySelectorAll('#list img')].every((i) => i.complete && i.naturalWidth > 0)"
     wait("document.querySelectorAll('.card').length > 0", 120)
     window.evaluate_js(eager)

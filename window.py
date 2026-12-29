@@ -51,7 +51,7 @@ def web_view() -> None:
 
 def leave(app: App) -> None:
     """The last thing the app does, however it's closed."""
-    app.cancel()
+    app.leave()
     try:
         app.updater.finish(app.reopen)
     finally:

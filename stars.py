@@ -17,8 +17,10 @@ SIDE = 512  # photos are looked at with their longer side at most this
 FIND = 440  # and points looked for in them at this size, which finds nearly as many in much less time
 POINTS = 240
 TABLES = 4
-PARTNERS = 15  # how many others each picture is compared with at most
+PARTNERS = 8  # how many others each picture is compared with at most
+WORTH = 0.3  # how much the points two pictures share have to say, for them to be compared at all
 EXACT = 1.2  # how far off, in pixels, the points of a tilted copy may be. (Copies: under 1.05. Other shots: over 1.4)
+GLANCE = 0.2  # less alike than this at a glance can't be the same picture. (Of 1,000 that were, none was under 0.23)
 CLOSE = 30  # bits of 128 two descriptions of one point may differ in
 
 
@@ -84,15 +86,16 @@ def in_a_mirror(maps: list[Stars]) -> list[tuple[int, int]]:
 
 def candidates(maps: list[Stars], facing: int = 0) -> list[tuple[int, int]]:
     """Pairs of pictures that share points, without comparing every picture with every other: points are sorted by a few
-    of their bits, so those that look alike end up next to each other. With `facing`, the maps from that one on are the
-    first ones' mirror images, and only pairs across the mirror count."""
+    of their bits, so those that look alike end up next to each other. A kind of point that few pictures have says more
+    than one that's everywhere (corners, letters, leaves), and counts for more. With `facing`, the maps from that one on
+    are the first ones' mirror images, and only pairs across the mirror count."""
     total = sum(len(m.look) for m in maps)
     if not total or len(maps) < 2:
         return []
     owner = np.repeat(np.arange(len(maps), dtype=np.int64), [len(m.look) for m in maps])
     look = np.concatenate([m.look for m in maps])
     n_bits = int(min(24, max(16, math.ceil(math.log2(total)) + 1)))
-    rng, pairs = np.random.default_rng(7), []
+    rng, tables = np.random.default_rng(7), []
     for _ in range(TABLES * 2 if total < 2_000_000 else TABLES):
         pick = rng.choice(128, n_bits, replace=False)
         key = np.zeros(total, np.uint32)
@@ -100,6 +103,12 @@ def candidates(maps: list[Stars], facing: int = 0) -> list[tuple[int, int]]:
             key |= ((look[:, bit // 64] >> np.uint64(bit % 64)) & np.uint64(1)).astype(np.uint32) << np.uint32(to)
         order = np.argsort(key, kind="stable")
         k, o = key[order], owner[order]
+        start = np.flatnonzero(np.concatenate([[True], k[1:] != k[:-1]]))
+        size = np.diff(np.append(start, total))
+        rare = np.repeat((1 / size).astype(np.float32), size)
+        few = rare >= 0.01  # (what a hundred share says next to nothing, and there's a great deal of it)
+        k, o, rare = k[few], o[few], rare[few]
+        found = [(np.zeros(0, np.int64), np.zeros(0, np.float32))]
         for step in range(1, 13):
             hit = np.flatnonzero(k[step:] == k[:-step])
             if not len(hit):
@@ -109,19 +118,30 @@ def candidates(maps: list[Stars], facing: int = 0) -> list[tuple[int, int]]:
             a, b = a[other], b[other]
             if facing:
                 a, b = a % facing, b % facing
-            pairs.append(np.minimum(a, b) * len(maps) + np.maximum(a, b))
-    if not pairs:
-        return []
-    code, seen = np.unique(np.concatenate(pairs), return_counts=True)
-    code, seen = code[seen >= 3], seen[seen >= 3]
+            found.append((np.minimum(a, b) * len(maps) + np.maximum(a, b), rare[hit[other]]))
+        code, worth = (np.concatenate(x) for x in zip(*found, strict=True))
+        code, seen, worth = _tally(code, np.ones(len(code), np.float32), worth)
+        tells = worth > WORTH / 15
+        tables.append((code[tells], seen[tells], worth[tells]))
+    code, seen, worth = _tally(*(np.concatenate(x) for x in zip(*tables, strict=True)))
+    likely = (seen >= 3) & (worth >= WORTH)
+    code, worth = code[likely], worth[likely]
     a, b = code // len(maps), code % len(maps)
     # Only each picture's most promising partners, so ten times the photos is ten times the work, not a hundred.
     keep = np.zeros(len(code), bool)
     for one in (a, b):
-        order = np.lexsort((-seen, one))
+        order = np.lexsort((-worth, one))
         start = np.searchsorted(one[order], one[order])  # where each picture's own run begins
         keep[order[np.arange(len(order)) - start < PARTNERS]] = True
     return list(zip(a[keep].tolist(), b[keep].tolist(), strict=True))
+
+
+def _tally(code: Any, *counts: Any) -> list[Any]:
+    """Each different code once, and what its counts add up to."""
+    order = np.argsort(code, kind="stable")
+    code = code[order]
+    start = np.flatnonzero(np.concatenate([[True], code[1:] != code[:-1]])) if len(code) else np.zeros(0, np.int64)
+    return [code[start], *(np.add.reduceat(c[order], start) if len(code) else c for c in counts)]
 
 
 @dataclass
@@ -170,10 +190,26 @@ def place(two: tuple[Any, Any] | None, a_size: tuple[int, int], b_size: tuple[in
     return Placed(move, int(agree.sum()), shared / max(area, 1e-6), shared / (aw * ah), scale, math.degrees(math.atan2(move[1, 0], move[0, 0])))
 
 
+def at_a_glance(a: Any, b: Any, move: Any) -> float:
+    """How alike b and the part of a it lies on are, seen small and without their light: 1 is the same, 0 nothing alike.
+    Things that share only some shapes or words are told apart by this in a moment, before they're lined up finely."""
+    n = 40
+    m = np.vstack([move, [0, 0, 1]][: 4 - len(move)]) @ np.diag([b.shape[1] / n, b.shape[0] / n, 1.0])
+    f = max(1.0, math.hypot(m[0, 0], m[1, 0]), math.hypot(m[0, 1], m[1, 1]))
+    if f > 1:
+        a = cv2.resize(a, (max(1, round(a.shape[1] / f)), max(1, round(a.shape[0] / f))), interpolation=cv2.INTER_AREA)
+    x = cv2.warpPerspective(a.astype(np.float32), np.diag([1 / f, 1 / f, 1]) @ m, (n, n), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE)
+    y = cv2.resize(b, (n, n), interpolation=cv2.INTER_AREA).astype(np.float32)
+    x, y = _even(x, 4), _even(y, 4)
+    return float((x * y).mean() / (x.std() * y.std() + 1e-3))
+
+
 def laid_over(a: Any, b: Any, p: Placed) -> tuple[float, float]:
     """How different b is from the part of a it lies on (grey pictures), with overall brightness and contrast evened out:
     0 is the same. The points only say the scene is the same; this tells a crop from another shot, because a crop fits
     exactly everywhere at once and another shot never does."""
+    if at_a_glance(a, b, p.move) < GLANCE:
+        return (99.0, 99.0)
     n, edge = 160, 8
     bh, bw = b.shape
     m = np.vstack([p.move, [0, 0, 1]]) @ np.diag([bw / n, bh / n, 1.0])
@@ -238,15 +274,17 @@ def tilted(two: tuple[Any, Any] | None, a_size: tuple[int, int], b_size: tuple[i
     return move, int(agree.sum()), shared / max(cv2.contourArea(quad), 1e-6), shared / (aw * ah)
 
 
-def _even(x: Any) -> Any:
+def _even(x: Any, wide: float = 14) -> Any:
     """Without the light it was seen in: shade, lamp and tint gone, only the picture's own shapes left."""
-    x = x - cv2.GaussianBlur(x, (0, 0), 14)
-    return x / np.sqrt(cv2.GaussianBlur(x * x, (0, 0), 14) + 20)
+    x = x - cv2.GaussianBlur(x, (0, 0), wide)
+    return x / np.sqrt(cv2.GaussianBlur(x * x, (0, 0), wide) + 20)
 
 
 def seen_flat(a: Any, b: Any, move: Any) -> tuple[float, float]:
     """How well flat picture b matches what a shows of it, whatever the light: over all its busy parts, and in the worst
     tenth of them. 1 is perfect."""
+    if at_a_glance(a, b, move) < GLANCE:
+        return 0.0, 0.0
     n = 192
     bh, bw = b.shape
     m = move @ np.diag([bw / n, bh / n, 1.0])

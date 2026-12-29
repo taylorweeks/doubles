@@ -36,4 +36,13 @@ with sync_playwright() as p:
     out = page.request.post(address.rsplit("/", 1)[0] + "/_remove", data="[[]]").json()
     print("wrong secret:", bad, "| private function:", out)
     assert r["left"] == selftest.KEPT and r["in_bin"] == 4 and r["picks"] == selftest.PICKS and r["one_stays"] and r["plays"] is True and not errors and bad == 404 and "error" in out
+    # many results on a very big screen: more of them come without a scroll, all of them with one, and buttons don't wait
+    page.evaluate("""() => { document.getElementById('done').close(); groups = Array.from({ length: 500 }, (_, i) => { const g = { id: 'm' + i, kind: 'photo', match: 'exact', files: [0, 1].map((k) => ({ id: `m${i}-${k}`, name: 'x.jpg', dir: '/x', path: '/x', note: '', variant: 0, size: 9, w: 9, h: 9, kind: 'photo' })) }; return g; }); whole = []; index(); }""")
+    page.set_viewport_size({"width": 3400, "height": 1900})
+    page.evaluate("refresh()")
+    page.wait_for_function("drawn > 60", timeout=5000)
+    for _ in range(40):
+        page.evaluate("scrollTo(0, 1e9)")
+        page.wait_for_timeout(30)
+    assert page.evaluate("drawn") == 500, page.evaluate("drawn")
 print("ok")

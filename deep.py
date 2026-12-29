@@ -203,6 +203,7 @@ class Deep:
         # What isn't together by now may be, across a mirror. (Each is compared with all of the other family, not only the
         # first to match, so a mirrored crop is said to be from the original and not from another mirrored copy.)
         before = [head(n) for n in range(len(family))]
+        self.scan.report("mirrors", 0)
         go_through("mirrors", stars.in_a_mirror([it.stars for _, it in photos]), before.__getitem__, "mirror 2", compare_mirrored)
 
     # ---- the preview hidden inside an edited photo ----

@@ -13,7 +13,8 @@ import subprocess
 import sys
 import threading
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,7 @@ import updates
 from scanner import Memory, Scan
 
 APP = "Doubles"
+SMALL, LARGE = 420, 1800  # how big previews are, in pixels
 
 
 def bundled(name: str) -> Path:
@@ -57,7 +59,8 @@ class App:
         self.files: dict[str, dict[str, Any]] = {}
         self.dropped: list[str] = []
         self.lock = threading.Lock()
-        self.previews = files.Recent(500)
+        self.previews = {SMALL: files.Recent(500), LARGE: files.Recent(24)}
+        self.moving, self.leaving = threading.Lock(), False  # (see leave and one_move)
         self.drawing = threading.Semaphore(max(2, min(6, os.cpu_count() or 4)))
 
     # ---- choosing ----
@@ -140,8 +143,7 @@ class App:
         self.cancelled = cancelled = threading.Event()
 
         def work() -> dict[str, Any]:
-            memory = Memory(self.folder / "fingerprints.db")
-            with awake():
+            with awake(), closing(Memory(self.folder / "fingerprints.db")) as memory:
                 r = Scan(memory, lambda **p: self.job.update(progress=p), cancelled).run(roots, mode)
             self.groups = {g["id"]: g for g in r["groups"]}
             self.files = {f["id"]: f | {"group": g["id"]} for g in r["groups"] for f in g["files"]}
@@ -151,6 +153,19 @@ class App:
 
     def cancel(self) -> None:
         self.cancelled.set()
+
+    def leave(self) -> None:
+        """Before the app closes: a scan stops, and so does moving files, but never in the middle of one."""
+        self.cancel()
+        self.leaving = True
+        self.moving.acquire(timeout=20)
+
+    @contextmanager
+    def one_move(self) -> Iterator[None]:
+        with self.moving:
+            if self.leaving:
+                raise files.Cancelled
+            yield
 
     def _rescues(self, ids: list[str]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
         """(kept, going) pairs: photos being kept without the date or place that a plain copy going has."""
@@ -180,10 +195,13 @@ class App:
             try:
                 if not (files.unchanged(kept["path"], kept["size"], kept["mtime"]) and files.unchanged(going["path"], going["size"], going["mtime"])):
                     raise ValueError("It changed since the scan")
-                details.rescue(kept["path"], going["path"])
+                with self.one_move():
+                    details.rescue(kept["path"], going["path"])
                 st = os.stat(kept["path"])
                 kept |= {"size": st.st_size, "mtime": st.st_mtime_ns, "dated": True, "placed": kept["placed"] or going["placed"]}
                 rescued += 1
+            except files.Cancelled:
+                raise
             except Exception:
                 # what only it knows would be lost, so it stays
                 failed.append({"id": going["id"], "name": going["name"], "why": "Its date or place couldn’t be copied over, so it was left alone."})
@@ -200,7 +218,10 @@ class App:
                     why = "This file has moved or changed since the scan."
                 else:
                     try:
-                        trash.move(f["path"])
+                        with self.one_move():
+                            trash.move(f["path"])
+                    except files.Cancelled:
+                        raise
                     except trash.NotMoved as exc:
                         why = str(exc)
                     except Exception as exc:
@@ -238,7 +259,7 @@ class App:
             with self.drawing:
                 return media.preview(f["path"], f["kind"], f["dur"], side)
 
-        return self.previews((f["path"], f["mtime"], side), draw)
+        return self.previews[side]((f["path"], f["mtime"]), draw)
 
     def differ(self, a: str, b: str) -> dict[str, str]:
         with self.drawing:
@@ -330,7 +351,7 @@ def serve(app: App) -> tuple[ThreadingHTTPServer, str]:
                 return
             try:
                 if p[0] in ("small", "large"):
-                    return self.answer(200, app.preview(p[1], 420 if p[0] == "small" else 1800), "image/jpeg")
+                    return self.answer(200, app.preview(p[1], SMALL if p[0] == "small" else LARGE), "image/jpeg")
                 if p[0] == "film" and app.files[p[1]]["kind"] == "video":
                     return self.film(app.files[p[1]]["path"])
                 if len(p) == 1 and p[0] in SCREENS:

@@ -63,5 +63,5 @@ def find(groups: list[dict[str, Any]], everything: list[tuple[str, str]], roots:
         paths = {f["path"] for f in fs}
         only = [p for p, d in everything if a in up(d) and p not in paths]
         out.append({"dir": a, "total": inside[a], "ids": sorted(ids), "size": sum(f["size"] for f in fs),
-                    "only": only[:200], "where": max(where[a], key=lambda k: where[a][k])})  # fmt: skip
+                    "only": only[:200], "where": max(where[a], key=lambda k: where[a][k]), "others": len(where[a]) - 1})  # fmt: skip
     return out

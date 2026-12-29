@@ -184,7 +184,7 @@ function drawWhole() {
   const list = showing === 'folders' ? whole : showing === 'all' ? whole.slice(0, 3) : [];
   $('folder-list').replaceChildren(...list.map((w) => {
     const d = el('div', 'folder'), p = el('p'), left = w.total - w.ids.length; d.title = w.dir;
-    p.append(el('b', '', base(w.dir)), ` is ${left ? 'nearly all' : 'all'} in ${placeOf(w.where)} too. `, el('span', 'soft', `${num(w.ids.length)} of ${many(w.total, 'file')}, ${size(w.size)}`)); d.append(p);
+    p.append(el('b', '', base(w.dir)), ` is ${left ? 'nearly all' : 'all'} in ${placeOf(w.where)}${w.others ? ` and ${many(w.others, 'other folder')}` : ''} too. `, el('span', 'soft', `${num(w.ids.length)} of ${many(w.total, 'file')}, ${size(w.size)}`)); d.append(p);
     if (left) { const o = el('button', 'link', `${num(left)} only here`); o.onclick = () => { $('only-title').textContent = `Only in ${base(w.dir)}`; $('only-list').replaceChildren(...w.only.map((x) => { const li = el('li', '', base(x)); li.title = x; return li; })); $('only').showModal(); }; d.append(o); }
     const files = w.ids.map((i) => byId.get(i)), done = files.every((f) => out.has(f)), m = el('button', 'btn', done ? 'Unmark' : `Mark ${many(w.ids.length, 'copy', 'copies')}`);
     m.onclick = () => {
@@ -201,8 +201,12 @@ function drawWhole() {
   }));
 }
 $('only-ok').onclick = () => $('only').close();
-function drawMore() { const next = visible.slice(drawn, drawn + 60); drawn += next.length; $('list').append(...next.flatMap((g) => (g === opened ? [drawCard(g), drawGroup(g)] : [drawCard(g)]))); }
-new IntersectionObserver((e) => { if (e[0].isIntersecting && !$('results').hidden && drawn < visible.length) drawMore(); }, { rootMargin: '1200px' }).observe($('more'));
+const end = new IntersectionObserver((e) => { if (e.at(-1).isIntersecting && !$('results').hidden && drawn < visible.length) drawMore(); }, { rootMargin: '1200px' });
+function drawMore() {
+  const next = visible.slice(drawn, drawn + 60); drawn += next.length;
+  $('list').append(...next.flatMap((g) => (g === opened ? [drawCard(g), drawGroup(g)] : [drawCard(g)])));
+  end.unobserve($('more')); end.observe($('more'));   // (looked at afresh: on a big screen the end can be in view still)
+}
 
 const pixels = (f) => f.w * f.h;
 const facts = (f) => (f.w ? `${f.w} × ${f.h}, ` : '') + size(f.size);
@@ -213,7 +217,10 @@ function nameLine(n) {   // keep the end of long names visible, since that is wh
   return p;
 }
 const act = (text, fn) => { const b = el('button', 'link', text); b.onclick = fn; return b; };
-const picture = (f) => { const i = el('img'); i.loading = 'lazy'; i.alt = ''; i.src = `small/${f.id}?v=${scanNo}`; i.onerror = () => i.replaceWith('No preview'); return i; };
+// Pictures load as they come near, and those scrolled past before they could are let go: a web view asks for only a few
+// things at a time, so hundreds of them waiting would hold up every button.
+const near = new IntersectionObserver((seen) => { for (const { target: i, isIntersecting } of seen) if (!isIntersecting) { if (!i.complete) i.removeAttribute('src'); } else if (!i.src) i.src = i.dataset.src; }, { rootMargin: '600px' });
+const picture = (f) => { const i = el('img'); i.alt = ''; i.dataset.src = `small/${f.id}?v=${scanNo}`; i.onload = () => near.unobserve(i); i.onerror = () => i.replaceWith('No preview'); near.observe(i); return i; };
 // What a group's other files are, in a few words: "3 copies", "2 copies, 1 changed".
 function others(g) {
   const plain = extras(g).length, changed = g.files.length - 1 - plain;

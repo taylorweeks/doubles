@@ -12,8 +12,9 @@ import numpy as np
 from files import File
 from media import frame_times
 
-HASH, SHAPE, CHROMA, MIN_SIDE, MIN_DETAIL = 10, math.log(1.025), 9.0, 64, 5.0
+HASH, SHAPE, CHROMA, PATCH, MIN_SIDE, MIN_DETAIL = 10, math.log(1.025), 9.0, 14.0, 64, 5.0
 NORMAL, SMALL = (3.5, 9.0), (8.5, 16.0)  # (whole picture, worst tiles); a copy under 256 px has lost detail
+MOVED = 8.0  # one tile this many times worse than most: something moved there. (Of 675 copies, none was over 5.8; other shots, 9.7 and up)
 V_FRAME, V_SCENE, V_CHROMA, V_SHAPE, V_DETAIL = (7.0, 26.0), 35.0, 10.0, math.log(1.03), 4.0
 
 _x = np.arange(32)
@@ -70,12 +71,17 @@ def other_shot(a: dict[str, Any], b: dict[str, Any]) -> bool:
     return apart < 1800  # (further apart is a clock set differently, or changed later: it says nothing)
 
 
-def difference(a: Any, b: Any) -> tuple[float, float]:
-    """How different two grey squares are: over the whole picture, and in the most-changed of 16x16 tiles. The tiles
-    separate a re-saved copy (tiny differences everywhere) from a second shot (big ones where something moved)."""
+def _tiles(a: Any, b: Any) -> Any:
+    """How different two grey squares are in each of 16x16 tiles, the least first."""
     d = a.astype(np.float32) - b.astype(np.float32)
     d -= min(6.0, max(-6.0, float(d.mean())))
-    tiles = np.sort(shrink(np.abs(d), 16), axis=None)
+    return np.sort(shrink(np.abs(d), 16), axis=None)
+
+
+def difference(a: Any, b: Any) -> tuple[float, float]:
+    """How different two grey squares are: over the whole picture, and in the most-changed tiles. The tiles separate a
+    re-saved copy (tiny differences everywhere) from a second shot (big ones where something moved)."""
+    tiles = _tiles(a, b)
     return float(tiles.mean()), float(tiles[-3:].mean())
 
 
@@ -85,13 +91,24 @@ def chroma(a: Any, b: Any) -> float:
     return float(np.abs((a - a[..., 1:2]) - (b - b[..., 1:2]))[..., (0, 2)].mean())
 
 
+def same_colours(a: Any, b: Any) -> bool:
+    """Not only on the whole (a red logo and a blue one on white are mostly white), but in the most-changed eighth too."""
+    a, b = a.astype(np.float32), b.astype(np.float32)
+    off = np.abs((a - a[..., 1:2]) - (b - b[..., 1:2]))[..., (0, 2)].mean(axis=-1)
+    return float(off.mean()) <= CHROMA and float(np.sort(off, axis=None)[-8:].mean()) <= PATCH
+
+
 def within(d: tuple[float, float], limit: tuple[float, float]) -> bool:
     return d[0] <= limit[0] and d[1] <= limit[1]
 
 
 def same_photo(a: Any, b: Any, side: int) -> bool:
     n = min(a.shape[0], b.shape[0])
-    return within(difference(shrink(a, n), shrink(b, n)), SMALL if side < 256 else NORMAL)
+    tiles = _tiles(shrink(a, n), shrink(b, n))
+    whole, worst = float(tiles.mean()), float(tiles[-3:].mean())
+    if side < 256:
+        return within((whole, worst), SMALL)
+    return within((whole, worst), NORMAL) and float(tiles[-1]) <= MOVED * (float(np.median(tiles)) + 0.5)
 
 
 def same_length(a: float, b: float) -> bool:

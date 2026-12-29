@@ -37,7 +37,7 @@ def check(folder: str, mode: str = "similar") -> bool:
     print(f"{r['totals']} in {took:.1f}s (again: {again:.1f}s), unreadable {r['skipped']['unreadable']}")
     print(f"  copies found {want - len(missed)}/{want}", *missed)
     print(f"  wrongly matched {len(wrong)} of {sum('__NEG' in n for n in truth)} second shots", *wrong)
-    return len(missed) <= want * 0.02 and len(wrong) <= 2
+    return len(missed) <= want * 0.02 and not wrong
 
 
 if __name__ == "__main__":

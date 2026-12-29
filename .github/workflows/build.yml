@@ -27,7 +27,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -r requirements.txt scikit-image scikit-learn piexif
-      - run: python test/make_samples.py /tmp/photos && python test/make_videos.py /tmp/videos && python test/accuracy.py /tmp/photos /tmp/videos
+      - run: python test/make_samples.py /tmp/photos && python test/make_videos.py /tmp/videos && python test/make_lookalikes.py /tmp/lookalikes && python test/accuracy.py /tmp/photos /tmp/videos /tmp/lookalikes
       - run: python test/make_deep.py /tmp/deep && python test/deep.py /tmp/deep
   windows:
     runs-on: windows-latest
