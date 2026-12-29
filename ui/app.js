@@ -244,7 +244,8 @@ $('views').onclick = (e) => { const v = e.target.closest('button')?.dataset.view
 function drawGroup(g) {
   const s = el('section', 'group'), h = el('header'); s.dataset.g = g.id;
   h.append(el('p', 'free'), el('p', 'caution'));
-  if (extras(g).length) h.append(act('Keep only the best', () => { g.files.forEach((f) => out.delete(f.id)); extras(g).forEach((f) => out.add(f.id)); paint(g); tally(); }));
+  // (everything else goes, changed versions too: they're all in view here, and a person asked)
+  h.append(act('Keep only the best', () => { g.files.forEach((f) => (f === best(g) ? out.delete(f.id) : out.add(f.id))); paint(g); tally(); }));
   h.append(act('Keep all', () => { g.files.forEach((f) => out.delete(f.id)); paint(g); tally(); }));
   const strip = el('div', 'strip');
   g.files.forEach((f) => {
@@ -275,9 +276,11 @@ function toggle(f) {
 const honest = (g) => g.files.filter((f) => !f.note.startsWith('Enlarged'));
 const losesQuality = (g) => {
   const kept = g.files.filter((f) => !out.has(f.id));
-  if (kept.length === g.files.length) return false;
+  if (kept.includes(best(g))) return false;
   return (g.files.some((f) => !f.note) && !kept.some((f) => !f.note)) || Math.max(...kept.map(pixels)) < 0.98 * Math.max(...honest(g).filter((f) => f.kind === kept[0].kind).map(pixels));
 };
+// Something marked shows more than the best copy does, and nothing like it is staying.
+const losesMore = (g) => g.files.some((f) => f.more && out.has(f.id) && !g.files.some((x) => x.variant === f.variant && !out.has(x.id)));
 function paint(g, s = document.querySelector(`[data-g="${g.id}"]`)) {
   paintCard(g);
   if (!s) return;
@@ -287,7 +290,7 @@ function paint(g, s = document.querySelector(`[data-g="${g.id}"]`)) {
   }
   const free = g.files.filter((f) => out.has(f.id)).reduce((n, f) => n + f.size, 0), n = g.files.length;
   s.querySelector('.free').textContent = `${n} ${g.match === 'exact' ? 'exact copies' : g.match === 'similar' ? 'copies' : 'versions'}${free ? `, frees ${size(free)}` : ''}${g.say ? `. ${g.say}.` : ''}`;
-  s.querySelector('.caution').textContent = !losesQuality(g) ? '' : g.files.some((f) => !f.note && !out.has(f.id)) ? 'You’re keeping a smaller version' : 'You’re keeping only a changed version';
+  s.querySelector('.caution').textContent = !losesQuality(g) ? (losesMore(g) ? 'One you’re removing shows more than the best copy' : '') : g.files.some((f) => !f.note && !out.has(f.id)) ? 'You’re keeping a smaller version' : 'You’re keeping only a changed version';
 }
 function tally() {
   const list = [...out].map((id) => byId.get(id));

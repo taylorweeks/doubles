@@ -131,7 +131,12 @@ def steps(window: Any, lib: Path, out: Path, found: dict[str, Any]) -> None:
     # every copy marked in one click, with or without the changed ones; the same click again takes the marks away
     tray = "document.getElementById('tray').hidden ? '' : document.getElementById('tray-text').textContent"
     found["picks"] = []
-    for pick in ("changed", "exact", "exact", "copies"):
+    for pick in ("changed", "exact", "exact", "each", "copies"):
+        if pick == "each":  # "Keep only the best" in every group: all the others go, the cropped one too
+            for n in range(found["cards"]):
+                window.evaluate_js(f"document.querySelectorAll('.cover')[{n}].click(); [...document.querySelectorAll('.group header button')].find((b) => b.textContent === 'Keep only the best').click()")
+            found["picks"].append(window.evaluate_js(tray).split(" ")[0])
+            continue
         window.evaluate_js(f"document.querySelector('[data-pick={pick}]').click()")
         found["picks"].append(window.evaluate_js(tray).split(" ")[0])
     window.evaluate_js("document.querySelectorAll('.cover')[0].click(); document.querySelector('.shot .frame').click()")
@@ -157,7 +162,7 @@ def steps(window: Any, lib: Path, out: Path, found: dict[str, Any]) -> None:
 
 
 KEPT = ["IMG_1.jpg", "IMG_2.heic", "IMG_3 cropped.jpg", "IMG_3.jpg", "clip.mp4", "other.mp4"]
-PICKS = ["5", "1", "", "4"]  # how many files each choice marks
+PICKS = ["5", "1", "", "5", "4"]  # how many files each choice marks
 
 
 def self_test(folder: Path, out: Path) -> None:
