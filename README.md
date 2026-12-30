@@ -2,6 +2,8 @@
 
 Finds duplicate photos and videos: exact copies, resized or converted ones, and edited ones.
 
+## Download
+
 | Computer | Download |
 |---|---|
 | Windows 10 or 11 | [Doubles.exe](../../releases/latest/download/Doubles.exe) |
@@ -52,7 +54,7 @@ computer already has: Edge's on Windows, Safari's on a Mac.
 
 **Private.** Your photos never leave your computer. Looking for updates is the only thing Doubles goes online for.
 
-## The code
+## Development
 
 `window.py` is the window, `app.py` what the app does, `scanner.py` a scan (`files.py` lists and hashes, `media.py` reads
 photos and videos, `match.py` compares them, `deep.py`, `stars.py`, `grain.py` and `sound.py` do the deep search), `folders.py`,
