@@ -15,7 +15,7 @@ import webview
 
 import home
 import updates
-from app import APP, App, bundled, data_folder, serve
+from app import APP, App, bundled, data_folder, keep_log, serve
 
 OPENS_SECONDS = 45.0
 
@@ -111,6 +111,7 @@ def main() -> None:
         os._exit(0)
     if len(sys.argv) > 2 and sys.argv[1] == home.MOVED:
         threading.Thread(target=home.tidy, args=(Path(sys.argv[2]),), daemon=True).start()
+    keep_log(data_folder())
     app = App()
     _, address = serve(app)
     web_view()

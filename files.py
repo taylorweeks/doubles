@@ -37,7 +37,7 @@ class Cancelled(Exception):
     pass
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, repr=False)
 class File:
     path: str
     name: str
@@ -50,6 +50,9 @@ class File:
     hash: str = ""
     bad: bool = False
     info: dict[str, Any] = field(default_factory=dict[str, Any])
+
+    def __repr__(self) -> str:  # (as the log has it)
+        return self.path
 
 
 class Recent:
@@ -95,7 +98,7 @@ def separate(roots: list[str]) -> list[str]:
 def find(roots: list[str], stop: Callable[[], None], found: Callable[[int], None]) -> tuple[list[File], dict[str, Any]]:
     files: list[File] = []
     skipped: dict[str, Any] = {"cloud": 0, "unreadableFolders": [], "libraries": []}
-    seen: set[tuple[int, int]] = set()
+    seen: set[tuple[int, ...]] = set()
     todo: list[str] = []
     for root in separate(roots):
         (skipped["libraries"] if MANAGED.search(root) else todo).append(root)
@@ -126,7 +129,7 @@ def find(roots: list[str], stop: Callable[[], None], found: Callable[[int], None
                 ext, kind = kind_of(e.name)
                 if not kind or e.name.startswith("."):  # ("._x.jpg" files are a Mac's notes about x.jpg, not photos)
                     continue
-                st = os.stat(e.path, follow_symlinks=False)  # (the entry's own lacks the link count on Windows)
+                st = os.stat(e.path, follow_symlinks=False)  # (the entry's own doesn't say which file it is on Windows)
             except OSError:
                 continue
             if not stat.S_ISREG(st.st_mode) or not st.st_size:
@@ -134,10 +137,12 @@ def find(roots: list[str], stop: Callable[[], None], found: Callable[[int], None
             if online_only(st):
                 skipped["cloud"] += 1
                 continue
-            if st.st_nlink > 1 and st.st_ino:  # two names for one file: removing one frees nothing
-                if (st.st_dev, st.st_ino) in seen:
-                    continue
-                seen.add((st.st_dev, st.st_ino))
+            # One file can have two names, or be seen through two folders (a share opened twice). It's no copy of itself:
+            # removing "one" would lose it. (Size and time are for drives that number their files badly.)
+            which = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+            if st.st_ino and which in seen:
+                continue
+            seen.add(which)
             born = getattr(st, "st_birthtime", 0) or st.st_mtime
             files.append(File(e.path, e.name, folder, ext, kind, st.st_size, st.st_mtime_ns, min(born, st.st_mtime)))
         found(len(files))
@@ -163,6 +168,14 @@ def full_hash(f: File, stop: Callable[[], None], read: Callable[[int], None]) ->
             h.update(part)
             read(len(part))
     return h.hexdigest()
+
+
+def one_file(a: str, b: str) -> bool:
+    """Whether two paths lead to the same file; or may do, if it can't be told."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return True
 
 
 def unchanged(path: str, size: int, mtime: int) -> bool:

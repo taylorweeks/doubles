@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import shutil
 import ssl
@@ -20,6 +21,7 @@ from typing import Any
 
 import certifi
 
+log = logging.getLogger(__name__)
 PAGE = "https://github.com/taylorweeks/doubles/releases/latest"
 MANIFEST = "update.json"
 FILE = "Doubles.exe" if sys.platform == "win32" else "Doubles.dmg"
@@ -77,8 +79,10 @@ class Updater:
         def often() -> None:
             wait = 3.0
             while not ended.wait(wait):
-                with contextlib.suppress(Exception):  # (offline, or GitHub is: the next time will do)
+                try:
                     self.look()
+                except Exception as exc:  # (offline, or GitHub is: the next time will do)
+                    log.warning("No update: %r", exc)
                 wait = EVERY
 
         threading.Thread(target=often, daemon=True).start()

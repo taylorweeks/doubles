@@ -17,14 +17,25 @@ import pillow_heif
 from PIL import Image, ImageCms, ImageOps
 
 pillow_heif.register_heif_opener()
-Image.MAX_IMAGE_PIXELS = None  # (big panoramas are fine: they're the person's own)
+Image.MAX_IMAGE_PIXELS = None  # (see opened)
 warnings.filterwarnings("ignore", module="PIL")
 av.logging.set_level(av.logging.PANIC)
 
 Pixels = np.ndarray[Any, np.dtype[np.uint8]]
 SRGB = ImageCms.createProfile("sRGB")
 FRAME = 64
+BIGGEST = 500_000_000  # pixels
 MAKE, ORIENTATION, WHEN, EXIF, TAKEN, TAKEN_SUB = 271, 274, 306, 0x8769, 36867, 37521
+
+
+def opened(path: str) -> Image.Image:
+    """A photo, unless it would take gigabytes to look at. (A JPEG can be opened at a fraction of its size, so a big
+    panorama is fine.) It can still be matched byte for byte."""
+    img = Image.open(path)
+    if img.format not in ("JPEG", "MPO") and img.width * img.height > BIGGEST:
+        img.close()
+        raise ValueError(f"Too big to look at: {img.width} x {img.height}")
+    return img
 
 
 def to_srgb(img: Image.Image, icc: bytes | None) -> Image.Image:
@@ -71,7 +82,7 @@ def _square(small: Image.Image, icc: bytes | None, orientation: int) -> Pixels:
 def read_photo(path: str, closer: int = 0) -> tuple[dict[str, Any], Pixels, Any, Pixels | None]:
     """What's known about a photo, and all of it squashed to 128x128 (64x64 for tiny ones; never enlarged). With
     `closer`, also: the photo in grey, that long at most, and the small preview hidden in the file, if it has one."""
-    with Image.open(path) as img:
+    with opened(path) as img:
         exif = img.getexif()
         orientation = exif.get(ORIENTATION, 1)
         w, h = img.size
@@ -152,7 +163,7 @@ def _hidden(exif: bytes, shape: float, orientation: int, icc: bytes | None) -> P
 
 def whole_gray(path: str) -> Pixels:
     """All of a photo at its full size, in grey."""
-    with Image.open(path) as img:
+    with opened(path) as img:
         turn = img.getexif().get(ORIENTATION, 1)
         return np.asarray(ImageOps.exif_transpose(_with(flat(img).convert("L"), turn)))
 
@@ -286,7 +297,7 @@ def preview(path: str, kind: str, dur: float, side: int, at: float | None = None
             img = frame.reformat(width=max(1, round(frame.width * scale)), height=max(1, round(frame.height * scale)), format="rgb24").to_image()
             img = img.rotate(frame.rotation, expand=True) if frame.rotation else img
     else:
-        with Image.open(path) as src:
+        with opened(path) as src:
             icc, turned = src.info.get("icc_profile"), src.getexif().get(ORIENTATION, 1)
             if src.format in ("JPEG", "MPO"):
                 src.draft("RGB", (side, side))

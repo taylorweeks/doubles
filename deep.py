@@ -85,6 +85,68 @@ class Deep:
         got = media.read_photo(it.rep.path, 2 * stars.SIDE)[2]
         return np.ascontiguousarray(got[:, ::-1]) if it.flip else got
 
+    # ---- what two photos are to each other ----
+    def compare(self, a: Item, b: Item) -> Any:
+        """[whether b is the one that belongs to a, what it is, how sure], or nothing."""
+        two = stars.partners(a.stars, b.stars)
+        return "" if two is None else self.straight(a, b, two) or self.at_an_angle(a, b, two) or ""
+
+    def cut_out(self, a: Item, b: Item, move: Any) -> bool:
+        """b was found within a. Whether it was cut out of a, or put into it: see if a carries on past b's edges."""
+        (w, h), wide = stars.fitted(b.info), stars.fitted(a.info)[0]
+        quad = stars.corners(move, w, h)
+        if stars.framed(self.near(a), quad) >= FRAMED:
+            return False
+        if math.sqrt(cv2.contourArea(quad) / (w * h)) * (a.info["w"] / wide) / (b.info["w"] / w) >= 0.65:
+            return True
+        # b is bigger than a shows it. Either it was enlarged, or a holds a small copy whose edges can't be told
+        # (black on black, or one texture on another). An enlarged one has no more detail for its size.
+        big, small = self.nearer(a), self.nearer(b)
+        up = np.diag([big.shape[1] / wide, big.shape[0] / stars.fitted(a.info)[1], 1]) @ move @ np.diag([w / small.shape[1], h / small.shape[0], 1])
+        return stars.finer(big, small, up) < FINER
+
+    def at_an_angle(self, a: Item, b: Item, two: tuple[Any, Any]) -> Any:
+        """Whether one is a photo of the other: of a print, or of a screen."""
+        size = stars.fitted
+        for swapped in (False, True):
+            p = stars.tilted(two, size(a.info), size(b.info))
+            if p and p[2] > 0.93 and 0.05 < p[3] < 0.93:
+                how = stars.seen_flat(self.near(a), self.near(b), p[0])
+                if how[0] >= FLAT[0] and how[1] >= FLAT[1]:
+                    if self.cut_out(a, b, p[0]):
+                        return [not swapped, "Cropped and stretched" if stars.bent(p[0], size(b.info)) else "Cropped", p[1]]
+                    if p[3] > 0.1:
+                        return [swapped, PRINT, p[1]]
+            a, b, two = b, a, two[::-1]
+        return None
+
+    def straight(self, a: Item, b: Item, two: tuple[Any, Any]) -> Any:
+        size, swapped = stars.fitted, False
+        p = stars.place(two, size(a.info), size(b.info))
+        if p is None:
+            return ""
+        if p.inside < 0.95 or p.covers > p.inside:  # b doesn't lie within a: perhaps a within b
+            a, b, swapped = b, a, True
+            p = stars.place(two[::-1], size(a.info), size(b.info))
+            if p is None or p.inside < 0.95:
+                return ""
+        how_far = stars.laid_over(self.near(a), self.near(b), p)
+        if p.covers >= 0.9:  # the same view: a changed copy, or another shot that happens to line up
+            if not match.within(how_far, EDIT) or not (a.flip or b.flip or self.scan.one_shot(a, b)):
+                return ""
+            return [(match.rank(a.rep) < match.rank(b.rep)) != swapped, "Edited version", p.points]
+        if not match.within(how_far, PART):
+            return ""
+        if self.cut_out(a, b, np.vstack([p.move, [0, 0, 1]])):
+            return [not swapped, "Cropped" if abs(p.turn) < 1 else "Cropped and tilted", p.points]
+        return [swapped, COLLAGE, p.points]
+
+    def compare_mirrored(self, a: Item, b: Item) -> Any:
+        b = copy.copy(b)
+        b.stars, b.flip = stars.mirrored(b.stars, stars.fitted(b.info)[0]), True
+        said = self.compare(a, b)
+        return said and [said[0], MIRRORED.get(said[1], said[1]), said[2]]
+
     # ---- crops, tilts, screenshots, collages and filters ----
     def parts(self, photos: list[tuple[int, Item]]) -> None:
         self.scan.report("parts", 0)
@@ -97,68 +159,7 @@ class Deep:
                 n = family[n]
             return n
 
-        def compare(a: Item, b: Item) -> Any:
-            """[whether b is the one that belongs to a, what it is, how sure], or nothing."""
-            two = stars.partners(a.stars, b.stars)
-            return "" if two is None else straight(a, b, two) or at_an_angle(a, b, two) or ""
-
-        def cut_out(a: Item, b: Item, move: Any) -> bool:
-            """b was found within a. Whether it was cut out of a, or put into it: see if a carries on past b's edges."""
-            (w, h), wide = stars.fitted(b.info), stars.fitted(a.info)[0]
-            quad = stars.corners(move, w, h)
-            if stars.framed(self.near(a), quad) >= FRAMED:
-                return False
-            if math.sqrt(cv2.contourArea(quad) / (w * h)) * (a.info["w"] / wide) / (b.info["w"] / w) >= 0.65:
-                return True
-            # b is bigger than a shows it. Either it was enlarged, or a holds a small copy whose edges can't be told
-            # (black on black, or one texture on another). An enlarged one has no more detail for its size.
-            big, small = self.nearer(a), self.nearer(b)
-            up = np.diag([big.shape[1] / wide, big.shape[0] / stars.fitted(a.info)[1], 1]) @ move @ np.diag([w / small.shape[1], h / small.shape[0], 1])
-            return stars.finer(big, small, up) < FINER
-
-        def at_an_angle(a: Item, b: Item, two: tuple[Any, Any]) -> Any:
-            """Whether one is a photo of the other: of a print, or of a screen."""
-            size = stars.fitted
-            for swapped in (False, True):
-                p = stars.tilted(two, size(a.info), size(b.info))
-                if p and p[2] > 0.93 and 0.05 < p[3] < 0.93:
-                    how = stars.seen_flat(self.near(a), self.near(b), p[0])
-                    if how[0] >= FLAT[0] and how[1] >= FLAT[1]:
-                        if cut_out(a, b, p[0]):
-                            return [not swapped, "Cropped and stretched" if stars.bent(p[0], size(b.info)) else "Cropped", p[1]]
-                        if p[3] > 0.1:
-                            return [swapped, PRINT, p[1]]
-                a, b, two = b, a, two[::-1]
-            return None
-
-        def straight(a: Item, b: Item, two: tuple[Any, Any]) -> Any:
-            size, swapped = stars.fitted, False
-            p = stars.place(two, size(a.info), size(b.info))
-            if p is None:
-                return ""
-            if p.inside < 0.95 or p.covers > p.inside:  # b doesn't lie within a: perhaps a within b
-                a, b, swapped = b, a, True
-                p = stars.place(two[::-1], size(a.info), size(b.info))
-                if p is None or p.inside < 0.95:
-                    return ""
-            how_far = stars.laid_over(self.near(a), self.near(b), p)
-            if p.covers >= 0.9:  # the same view: a changed copy, or another shot that happens to line up
-                if not match.within(how_far, EDIT) or not (a.flip or b.flip or self.scan.one_shot(a, b)):
-                    return ""
-                return [(match.rank(a.rep) < match.rank(b.rep)) != swapped, "Edited version", p.points]
-            if not match.within(how_far, PART):
-                return ""
-            if cut_out(a, b, np.vstack([p.move, [0, 0, 1]])):
-                return [not swapped, "Cropped" if abs(p.turn) < 1 else "Cropped and tilted", p.points]
-            return [swapped, COLLAGE, p.points]
-
-        def compare_mirrored(a: Item, b: Item) -> Any:
-            b = copy.copy(b)
-            b.stars, b.flip = stars.mirrored(b.stars, stars.fitted(b.info)[0]), True
-            said = compare(a, b)
-            return said and [said[0], MIRRORED.get(said[1], said[1]), said[2]]
-
-        def compared(pair: tuple[int, int], what: str = "part 3", how: Callable[[Item, Item], Any] = compare) -> Any:
+        def compared(pair: tuple[int, int], what: str = "part 3", how: Callable[[Item, Item], Any] = self.compare) -> Any:
             a, b = photos[pair[0]][1], photos[pair[1]][1]
             if match.other_shot(a.info, b.info) or a.info["pages"] != b.info["pages"]:
                 return ""
@@ -204,7 +205,7 @@ class Deep:
         # first to match, so a mirrored crop is said to be from the original and not from another mirrored copy.)
         before = [head(n) for n in range(len(family))]
         self.scan.report("mirrors", 0)
-        go_through("mirrors", stars.in_a_mirror([it.stars for _, it in photos]), before.__getitem__, "mirror 2", compare_mirrored)
+        go_through("mirrors", stars.in_a_mirror([it.stars for _, it in photos]), before.__getitem__, "mirror 2", self.compare_mirrored)
 
     # ---- the preview hidden inside an edited photo ----
     def hidden(self, photos: list[tuple[int, Item]]) -> None:

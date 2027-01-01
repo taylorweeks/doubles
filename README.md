@@ -59,7 +59,20 @@ computer already has: Edge's on Windows, Safari's on a Mac.
 `window.py` is the window, `app.py` what the app does, `scanner.py` a scan (`files.py` lists and hashes, `media.py` reads
 photos and videos, `match.py` compares them, `deep.py`, `stars.py`, `grain.py` and `sound.py` do the deep search), `folders.py`,
 `differ.py`, `details.py` and `origin.py` help you decide, `trash.py` the Recycle Bin, `home.py` moves it in, `updates.py` keeps it new, and `ui/` the screens. To run it:
-`pip install -r requirements.txt`, then `python window.py`.
+`pip install -r requirements.txt`, then `python window.py`. When something goes wrong, `log.txt` says what, beside the settings
+(`~/Library/Application Support/Doubles` on a Mac, `%LOCALAPPDATA%\Doubles` on Windows). It never leaves the computer.
+
+To test it: `pip install scikit-image scikit-learn piexif playwright ruff` and `playwright install chromium`, then
+
+```
+ruff check --select F,E9 .
+python test/edge.py            # files that must not be touched, and things going wrong
+python test/ui.py /tmp/ui      # clicks through the screens in a browser
+python test/make_samples.py /tmp/photos && python test/make_lookalikes.py /tmp/lookalikes && python test/accuracy.py /tmp/photos /tmp/lookalikes
+python test/make_deep.py /tmp/deep && python test/deep.py /tmp/deep
+```
+
+Push to `try` to build and test without publishing.
 
 Each push to `main` builds both apps on real Windows and Mac machines, checks the matching, opens the built app, clicks
 through a whole scan and clean-up (`selftest.py`), and publishes the downloads.

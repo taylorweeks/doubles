@@ -3,6 +3,7 @@ a tilted copy, a screenshot or a photo inside a collage is recognised, whatever 
 
 from __future__ import annotations
 
+import itertools
 import math
 from dataclasses import dataclass
 from typing import Any
@@ -123,9 +124,14 @@ def candidates(maps: list[Stars], facing: int = 0) -> list[tuple[int, int]]:
         code, seen, worth = _tally(code, np.ones(len(code), np.float32), worth)
         tells = worth > WORTH / 15
         tables.append((code[tells], seen[tells], worth[tells]))
-    code, seen, worth = _tally(*(np.concatenate(x) for x in zip(*tables, strict=True)))
-    likely = (seen >= 3) & (worth >= WORTH)
-    code, worth = code[likely], worth[likely]
+    # Added up a slice at a time, as most of it comes to nothing and all at once takes gigabytes in a big library.
+    kept = []
+    for first, last in itertools.pairwise(np.linspace(0, len(maps) ** 2, 17).astype(np.int64).tolist()):
+        slices = [[x[slice(*np.searchsorted(t[0], (first, last)))] for x in t] for t in tables]
+        code, seen, worth = _tally(*(np.concatenate(x) for x in zip(*slices, strict=True)))
+        likely = (seen >= 3) & (worth >= WORTH)
+        kept.append((code[likely], worth[likely]))
+    code, worth = (np.concatenate(x) for x in zip(*kept, strict=True))
     a, b = code // len(maps), code % len(maps)
     # Only each picture's most promising partners, so ten times the photos is ten times the work, not a hundred.
     keep = np.zeros(len(code), bool)

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -16,6 +17,7 @@ import webbrowser
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,17 @@ from scanner import Memory, Scan
 
 APP = "Doubles"
 SMALL, LARGE = 420, 1800  # how big previews are, in pixels
+
+
+log = logging.getLogger(__name__)
+
+
+def keep_log(folder: Path) -> None:
+    """What goes wrong is written to log.txt, on this computer only, and never more than a megabyte of it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    to = RotatingFileHandler(folder / "log.txt", maxBytes=500_000, backupCount=1, encoding="utf-8", delay=True)
+    logging.basicConfig(level=logging.WARNING, handlers=[to], format=f"%(asctime)s {updates.version()} %(name)s: %(message)s")
+    threading.excepthook = lambda a: log.error("In %s", a.thread, exc_info=(a.exc_type, a.exc_value or a.exc_type(), a.exc_traceback))
 
 
 def bundled(name: str) -> Path:
@@ -71,7 +84,13 @@ class App:
             return {}
 
     def save(self, **new: Any) -> None:
-        self.settings.write_text(json.dumps(self.saved() | new), "utf-8")
+        fresh = self.settings.with_suffix(".new")
+        with self.lock:
+            try:
+                fresh.write_text(json.dumps(self.saved() | new), "utf-8")
+                fresh.replace(self.settings)
+            except OSError as exc:  # (a full disk, say: no reason not to scan)
+                log.warning("Settings not saved: %s", exc)
 
     def set_view(self, view: str) -> None:
         self.save(view="list" if view == "list" else "grid")
@@ -121,6 +140,7 @@ class App:
             except files.Cancelled:
                 pass
             except Exception as exc:
+                log.exception("A job failed")
                 job["error"] = f"Something went wrong: {exc}"
             job["done"] = True
 
@@ -202,20 +222,23 @@ class App:
                 rescued += 1
             except files.Cancelled:
                 raise
-            except Exception:
+            except Exception as exc:
                 # what only it knows would be lost, so it stays
+                log.warning("Date or place not copied to %s: %r", kept["path"], exc)
                 failed.append({"id": going["id"], "name": going["name"], "why": "Its date or place couldn’t be copied over, so it was left alone."})
                 chosen = chosen - {going["id"]}
         for gid in dict.fromkeys(self.files[i]["group"] for i in sorted(chosen)):
             g = self.groups[gid]
             # Look at the disk again right before removing: at least one copy must still be there, untouched.
-            safe = any(f["id"] not in chosen and files.unchanged(f["path"], f["size"], f["mtime"]) for f in g["files"])
+            staying = [f["path"] for f in g["files"] if f["id"] not in chosen and files.unchanged(f["path"], f["size"], f["mtime"])]
             for f in [f for f in g["files"] if f["id"] in chosen]:
                 why = ""
-                if not safe:
+                if not staying:
                     why = "The copy you’re keeping has moved or changed since the scan, so this one was left alone."
                 elif not files.unchanged(f["path"], f["size"], f["mtime"]):
                     why = "This file has moved or changed since the scan."
+                elif any(files.one_file(f["path"], s) for s in staying):
+                    why = "This is the very file you’re keeping, seen through another folder."
                 else:
                     try:
                         with self.one_move():
@@ -363,8 +386,8 @@ def serve(app: App) -> tuple[ThreadingHTTPServer, str]:
                     return self.answer(200, body, kind)
             except ConnectionError:
                 raise
-            except Exception:
-                pass
+            except Exception as exc:
+                log.warning("No %s: %r", "/".join(p), exc)
             self.answer(404, b"", "text/plain")
 
         def do_POST(self) -> None:
@@ -376,6 +399,7 @@ def serve(app: App) -> tuple[ThreadingHTTPServer, str]:
                     raise ValueError("Unknown request")
                 said = {"ok": getattr(app, p[0])(*sent)}
             except Exception as exc:
+                log.warning("%s: %r", p[0], exc)
                 said = {"error": str(exc)}
             self.answer(200, json.dumps(said).encode(), "application/json")
 

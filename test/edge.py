@@ -4,10 +4,13 @@ import io
 import json
 import os
 import shutil
+import sqlite3
+import struct
 import sys
 import tempfile
 import threading
 import time
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -16,6 +19,7 @@ from PIL import Image  # noqa: E402
 
 import app as doubles  # noqa: E402
 import files  # noqa: E402
+import media  # noqa: E402
 import selftest  # noqa: E402
 import trash  # noqa: E402
 from files import File  # noqa: E402
@@ -73,8 +77,8 @@ print("only the right files are offered: ok")
 a = doubles.App()
 
 
-def finish(job: int) -> dict:
-    while not (j := a.look_in(job))["done"]:
+def finish(job: int, of: doubles.App = a) -> dict:
+    while not (j := of.look_in(job))["done"]:
         time.sleep(0.02)
     assert not j["error"], j
     return j["result"]
@@ -192,6 +196,68 @@ s, ab = Scan(one, lambda **_: None, threading.Event()), [Item(File(str(photo) + 
 assert s.pair("x", *ab, lambda: 1 / 0) == "" and s.pair("x", *ab, lambda: [1]) == [1] == s.pair("x", *ab, lambda: 1 / 0)
 one.close()
 print("closing at a bad moment: ok")
+
+# one file seen through two folders (a share opened twice) is no copy of itself, in the list or when it comes to removing
+apart = files.separate
+files.separate = lambda roots: roots  # type: ignore[assignment]
+twice = files.find([str(six), str(six)], lambda: None, lambda n: None)[0]
+files.separate = apart  # type: ignore[assignment]
+assert len(twice) == len({f.path for f in twice}) > 1, twice
+b, trash.move = doubles.App(), lambda path: gone.append(path)  # type: ignore[assignment]
+f = {"path": str(photo), "name": "", "size": photo.stat().st_size, "mtime": photo.stat().st_mtime_ns, "group": "g", "note": "", "kind": "photo"}
+b.files = {"kept": f | {"id": "kept"}, "same": f | {"id": "same"}}
+b.groups, gone[:] = {"g": {"files": list(b.files.values())}}, []
+said = finish(b.remove(["same"]), b)
+assert not gone and not said["moved"] and "very file" in said["failed"][0]["why"], said
+assert files.one_file(str(photo), str(top / "nowhere")) and not files.one_file(str(six / "0.jpg"), str(photo))
+
+# no trouble with what's remembered, or with the settings, gets in the way of a scan
+pair = top / "pair"
+pair.mkdir()
+selftest.scene(5).save(pair / "a.jpg")
+selftest.scene(5).resize((800, 600)).save(pair / "b.jpg")
+
+
+def scans(memory: Memory) -> bool:
+    r = scan(memory, roots=[str(pair)])
+    return len(r["groups"]) == 1 and not r["skipped"]["unreadable"]
+
+
+full = Memory(top / "full.db")
+full.db.execute("PRAGMA max_page_count = 4")  # (a full disk)
+assert scans(full)
+full.close()
+used = Memory(top / "used.db")
+assert scans(used)
+connect, size = sqlite3.connect, lambda: (top / "used.db").stat().st_size
+used.save()
+other, was = connect(top / "used.db"), size()
+other.execute("BEGIN EXCLUSIVE")
+sqlite3.connect = lambda *x, **k: connect(*x, **k, timeout=0.1)  # type: ignore[assignment]
+assert scans(Memory(top / "used.db")) and size() == was, "lost what another was using"
+sqlite3.connect = connect  # type: ignore[assignment]
+other.close()
+(pair / "b.jpg").unlink()
+scan(used, roots=[str(pair)])
+assert used.db.execute("SELECT DISTINCT path FROM known2").fetchall() == [(os.path.realpath(pair / "a.jpg"),)], "remembers what's gone"
+used.close()
+(top / "bad.db").write_bytes(b"not a database, whatever it's called" * 100)
+mended = Memory(top / "bad.db")
+mended.put(File("p", "", "", "", "", 1, 1, 0), "x", 1)
+mended.close()
+assert Memory(top / "bad.db").get(File("p", "", "", "", "", 1, 1, 0), "x") == (1, b"")
+b.save(theme="dark")
+b.settings.with_suffix(".new").mkdir()  # (so it can't be written)
+b.save(theme="light")
+assert b.saved()["theme"] == "dark"
+huge = top / "huge.png"  # says it's 3 gigapixels, in 70 bytes
+huge.write_bytes(b"\x89PNG\r\n\x1a\n" + b"".join(struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d)) for k, d in ((b"IHDR", struct.pack(">IIBBBBB", 60000, 50000, 8, 2, 0, 0, 0)), (b"IDAT", b""), (b"IEND", b""))))
+try:
+    media.read_photo(str(huge))
+    raise SystemExit("opened a 9 GB picture")
+except ValueError as exc:
+    assert "Too big" in str(exc)
+print("a full disk, a damaged or busy memory, a file seen twice, a huge picture: ok")
 
 # cancelling
 many = top / "many"

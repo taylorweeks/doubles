@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import sqlite3
@@ -26,6 +27,7 @@ import origin
 import stars
 from files import Cancelled, File
 
+log = logging.getLogger(__name__)
 SAVE = 5.0  # seconds between saving what's been worked out, so closing the app in a long scan loses next to nothing
 OLD = ("part", "part 2", "mirror")  # checks that work differently now: their answers are of no use
 KEEP_BYTES = 256_000_000  # memory for detailed pixels, so most photos are opened only once
@@ -33,40 +35,82 @@ Report = Callable[..., None]
 
 
 class Memory:
-    """What earlier scans worked out, by path. Only used while a file's size and time are unchanged."""
+    """What earlier scans worked out, by path. Only used while a file's size and time are unchanged. It saves time and
+    nothing else, so no trouble with it (a full disk, a damaged file) may ever fail a scan."""
 
     def __init__(self, path: Path | None) -> None:
+        self.lock, self.saved, self.writes = threading.Lock(), time.monotonic(), True
+        try:
+            try:
+                self.db = self._open(path)
+            except sqlite3.OperationalError:  # (only in use, or can't be reached)
+                raise
+            except sqlite3.DatabaseError as exc:  # damaged: start again, it only costs time
+                log.warning("Starting to remember afresh: %r", exc)
+                path.unlink()  # type: ignore[union-attr]
+                self.db = self._open(path)
+        except (sqlite3.Error, OSError) as exc:
+            log.warning("Nothing is remembered this time: %r", exc)
+            self.db = self._open(None)
+
+    def _open(self, path: Path | None) -> sqlite3.Connection:
         if path:
             path.parent.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(str(path) if path else ":memory:", check_same_thread=False)
         try:
-            self._open(path)
-        except sqlite3.DatabaseError:  # damaged: start again, it only costs time
-            self.db.close()
-            if path:
-                path.unlink(missing_ok=True)
-            self._open(path)
-        self.lock, self.saved = threading.Lock(), time.monotonic()
+            self._prepare(db)
+        except sqlite3.Error:
+            db.close()
+            raise
+        return db
 
-    def _open(self, path: Path | None) -> None:
-        self.db = sqlite3.connect(str(path) if path else ":memory:", check_same_thread=False)
-        self.db.execute("CREATE TABLE IF NOT EXISTS known2 (path TEXT, what TEXT, size INT, mtime INT, info TEXT, data BLOB, PRIMARY KEY (path, what))")
-        if self.db.execute("PRAGMA user_version").fetchone()[0] < 1:
-            self.db.execute("DROP TABLE IF EXISTS known")
-            self.db.executemany("DELETE FROM known2 WHERE what LIKE ? || '|%'", [(o,) for o in OLD])
-            self.db.execute("PRAGMA user_version = 1")
-            self.db.commit()
+    def _prepare(self, db: sqlite3.Connection) -> None:
+        db.execute("CREATE TABLE IF NOT EXISTS known2 (path TEXT, what TEXT, size INT, mtime INT, info TEXT, data BLOB, PRIMARY KEY (path, what))")
+        if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+            db.execute("DROP TABLE IF EXISTS known")
+            db.executemany("DELETE FROM known2 WHERE what LIKE ? || '|%'", [(o,) for o in OLD])
+            db.execute("PRAGMA user_version = 1")
+            db.commit()
 
     def get(self, f: File, what: str) -> tuple[Any, bytes] | None:
-        with self.lock:
-            row = self.db.execute("SELECT info, data FROM known2 WHERE path=? AND what=? AND size=? AND mtime=?", (f.path, what, f.size, f.mtime)).fetchone()
+        try:
+            with self.lock:
+                row = self.db.execute("SELECT info, data FROM known2 WHERE path=? AND what=? AND size=? AND mtime=?", (f.path, what, f.size, f.mtime)).fetchone()
+        except sqlite3.Error:
+            return None
         return (json.loads(row[0]), row[1]) if row else None
 
-    def put(self, f: File, what: str, info: Any, data: bytes = b"") -> None:
+    def _write(self, work: Callable[[], None]) -> None:
         with self.lock:
+            if self.writes:
+                try:
+                    work()
+                except sqlite3.Error as exc:
+                    log.warning("No more is remembered: %r", exc)
+                    self.writes = False
+
+    def put(self, f: File, what: str, info: Any, data: bytes = b"") -> None:
+        def work() -> None:
             self.db.execute("REPLACE INTO known2 VALUES (?,?,?,?,?,?)", (f.path, what, f.size, f.mtime, json.dumps(info), data))
             if time.monotonic() - self.saved > SAVE:
                 self.db.commit()
                 self.saved = time.monotonic()
+
+        self._write(work)
+
+    def tidy(self, found: list[File], roots: list[str]) -> None:
+        """Forgets what's gone from these folders, or has changed: it can't be asked for again."""
+
+        def work() -> None:
+            self.db.execute("CREATE TEMP TABLE here (path TEXT PRIMARY KEY, size INT, mtime INT)")
+            self.db.executemany("INSERT INTO here VALUES (?,?,?)", ((f.path, f.size, f.mtime) for f in found))
+            for root in roots:
+                start = root.rstrip(os.sep)
+                self.db.execute("DELETE FROM known2 WHERE path > ? AND path < ? AND NOT EXISTS (SELECT 1 FROM here WHERE here.path = known2.path AND here.size = known2.size AND here.mtime = known2.mtime)",
+                                (start + os.sep, start + chr(ord(os.sep) + 1)))  # fmt: skip
+            self.db.execute("DROP TABLE here")
+
+        self._write(work)
 
     def value(self, f: File, what: str, make: Callable[[], Any]) -> Any:
         """Something about a file: remembered, or else worked out now and kept."""
@@ -85,8 +129,7 @@ class Memory:
         return made
 
     def save(self) -> None:
-        with self.lock:
-            self.db.commit()
+        self._write(self.db.commit)
 
     def close(self) -> None:
         self.save()
@@ -112,6 +155,9 @@ class Item:
         self.way = 0  # how it's turned beside the best copy (match.TURNS)
         self.note = ""  # how it's more, or less, than a plain copy
         self.say = ""  # something about its whole group
+
+    def __repr__(self) -> str:
+        return self.rep.path
 
 
 class Scan:
@@ -161,7 +207,8 @@ class Scan:
                 work(it)
             except Cancelled:
                 raise
-            except Exception:  # whatever a damaged file does to a decoder
+            except Exception as exc:  # whatever a damaged file does to a decoder
+                log.warning("%s, %r: %r", work.__name__, it, exc)
                 if not hide:
                     (it if isinstance(it, File) else it.rep).bad = True
                     return True
@@ -194,6 +241,8 @@ class Scan:
                 groups = self.cluster(items)
                 if self.deep:
                     groups = self.join(groups, deep.Deep(self, groups).run())
+            if not skipped["unreadableFolders"]:  # (what's in those may well still be there)
+                self.memory.tidy(found, disk.separate(roots))
             made = self.finish([g for g in groups if len(g) > 1 or len(g[0].files) > 1])
             return {"groups": made, "folders": folders.find(made, [(f.path, f.dir) for f in found if not f.bad], set(disk.separate(roots))), "totals": {"photos": photos, "videos": len(found) - photos}, "skipped": skipped | {"unreadable": self.unreadable}}
         finally:
@@ -373,12 +422,13 @@ class Scan:
     # ---- a closer look at the finest detail, only for photos that already match ----
     def pair(self, what: str, a: Item, b: Item, work: Callable[[], Any]) -> Any:
         """The answer about two files, remembered between scans."""
-        what = f"{what}|{b.rep.path}|{b.rep.size}|{b.rep.mtime}"
+        key = f"{what}|{b.rep.path}|{b.rep.size}|{b.rep.mtime}"
         try:
-            return self.memory.value(a.rep, what, lambda: work() or "")
+            return self.memory.value(a.rep, key, lambda: work() or "")
         except Cancelled:
             raise
-        except Exception:  # (as in each; but not remembered, as it may be readable next time)
+        except Exception as exc:  # (as in each; but not remembered, as it may be readable next time)
+            log.warning("%s, %r and %r: %r", what, a, b, exc)
             return ""
 
     def one_shot(self, a: Item, b: Item) -> bool:
